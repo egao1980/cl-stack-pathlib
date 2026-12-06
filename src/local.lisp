@@ -441,11 +441,67 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
         (overwrite ()
           :report (lambda (s) (format s "Replace existing ~A" to))
           (return-from fs-copy (fs-copy fs from to :replace t)))))
+    ;; A file never lands on a directory, at the top or inside a tree (#54).
+    (let ((conflict (if (fs-directory-p fs from)
+                        (and (%local-real-dir-p fs to) (%local-tree-copy-conflict fs from to))
+                        (and (%local-real-dir-p fs to) to))))
+      (when conflict
+        (%reject-file-onto-directory fs conflict)))
     (let ((parent (uiop:pathname-parent-directory-pathname to)))
       (unless (or (null parent) (uiop:directory-exists-p parent))
         (%restart-create-parents fs to)))
-    (uiop:copy-file from to)
+    (if (fs-directory-p fs from)
+        (%local-copy-tree fs from to)
+        (uiop:copy-file from to))
     to))
+
+;;; Directory FS-COPY, as the memory backend: TO becomes a directory, entries
+;;; already there and not in FROM stay, files are overwritten, symlinks are
+;;; copied as links (never followed), a file or link in the way of a
+;;; directory is replaced (#54).
+
+(defun %local-real-dir-p (fs pathname)
+  "PATHNAME is a directory and not a link to one."
+  (and (fs-directory-p fs pathname) (not (fs-symlink-p fs pathname))))
+
+(defun %local-present-p (fs pathname)
+  "Something (a dangling link too) is at PATHNAME."
+  (or (fs-symlink-p fs pathname) (fs-exists-p fs pathname)))
+
+(defun %local-child-names (fs dir)
+  (remove-duplicates (mapcar #'%entry-name (fs-iterdir fs dir)) :test #'string=))
+
+(defun %local-tree-copy-conflict (fs from to)
+  "First pathname under the real directory TO where a file or link of the
+tree FROM would replace a real directory, or NIL."
+  (dolist (name (%local-child-names fs from))
+    (let ((src (fs-join fs from name))
+          (dst (fs-join fs to name)))
+      (when (%local-real-dir-p fs dst)
+        (if (%local-real-dir-p fs src)
+            (let ((below (%local-tree-copy-conflict
+                          fs (uiop:ensure-directory-pathname src)
+                          (uiop:ensure-directory-pathname dst))))
+              (when below (return below)))
+            (return dst))))))
+
+(defun %local-copy-tree (fs from to)
+  (let ((dir (uiop:ensure-directory-pathname to)))
+    (unless (%local-real-dir-p fs to)
+      (when (%local-present-p fs to)
+        (fs-unlink fs (fs-join fs (fs-parent fs dir) (%entry-name dir))))
+      (fs-mkdir fs dir :parents nil :exist-ok t))
+    (dolist (name (%local-child-names fs from))
+      (let ((src (fs-join fs from name))
+            (dst (fs-join fs dir name)))
+        (cond ((fs-symlink-p fs src)
+               (when (%local-present-p fs dst) (fs-unlink fs dst))
+               (fs-create-symlink fs dst (%pathname-as-posix (fs-read-symlink fs src))))
+              ((fs-directory-p fs src)
+               (%local-copy-tree fs (uiop:ensure-directory-pathname src) dst))
+              (t
+               (when (fs-symlink-p fs dst) (fs-unlink fs dst))
+               (uiop:copy-file src dst)))))))
 (defmethod fs-create-symlink ((fs local-filesystem) link target)
   ;; sb-posix:symlink is Unix-only (absent on Windows SBCL).
   #+(and sbcl unix)
