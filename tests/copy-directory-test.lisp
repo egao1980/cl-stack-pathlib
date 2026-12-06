@@ -59,14 +59,16 @@
       (skip "local symlinks need unix")
       (with-backend (work kind)
         (make-tree work *copy-tree*)
-        ;; Absolute target: the memory backend stores link targets absolute.
-        (create-symlink (join work "src/link") (join work "src/a.txt"))
+        (create-symlink (join work "src/link") "a.txt")
         (copy-path (subdir work "src") (join work "dst"))
         (ok (symlink-p (join work "dst/link")) "copied as a link")
         (ok (path-equal (read-symlink (join work "src/link"))
                         (read-symlink (join work "dst/link")))
             "same target")
-        (ok (string= "alpha" (read-text (join work "dst/link")))))))
+        (ok (string= "alpha" (read-text (join work "dst/link"))))
+        (write-text (join work "dst/a.txt") "dst copy")
+        (ok (string= "dst copy" (read-text (join work "dst/link")))
+            "the relative link names the copy beside it"))))
 
 (deftest-parametrize copy-file-onto-a-directory-changes-nothing
     ((kind nested) :ids ("local" "local-nested" "memory" "memory-nested")
