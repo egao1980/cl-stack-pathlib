@@ -83,6 +83,12 @@ invoke RETRY after mutating the filesystem."
         (invoke-restart r)
         (error "RETRY restart not active; wrap the call in WITH-PATH-RESTARTS"))))
 
+(defun %reject-into-self (fs source op)
+  "Signal PATH-ERROR: OP (\"copy\" / \"rename\") of the directory SOURCE into
+itself or one of its descendants. Callers check before any change."
+  (error 'path-error :filesystem fs :path source
+         :message (format nil "cannot ~A directory into itself or its descendant" op)))
+
 (defun %ensure-parent-dirs (fs path)
   (let* ((pn (if (pathnamep path) path (fs-parse fs path)))
          (parent (fs-parent fs pn)))

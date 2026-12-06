@@ -277,6 +277,12 @@ mechanisms available between them; :COPY is always last."
     (or (string= d c)
         (uiop:string-prefix-p (concatenate 'string d "/") c))))
 
+(defun %real-dir (fs dir)
+  "DIR with links resolved; a missing tail is kept as spelled (#53)."
+  (if (typep fs 'local-filesystem)
+      (%local-truename-lenient (fs-absolute fs dir))
+      (fs-resolve fs dir :strict nil)))
+
 (defun %delete-tree (fs dir &key keep-root)
   "Delete the tree under the directory DIR (and DIR unless KEEP-ROOT).
 Symlinks are removed, never followed."
@@ -428,7 +434,8 @@ with M: the tree hook first, else the walk. → the CLONE-REPORT."
       (if (or (fs-exists-p fs (%file-form fs src)) (fs-symlink-p fs (%file-form fs src)))
           (error 'path-error :filesystem fs :path src :message "the clone source is not a directory")
           (error 'path-not-found :filesystem fs :path src :message "the clone source does not exist")))
-    (when (%posix-under-p src dst)
+    (when (or (%posix-under-p src dst)
+              (%posix-under-p (%real-dir fs src) (%real-dir fs dst)))
       (error 'path-error :filesystem fs :path dst :message "the clone destination is inside the source"))
     (let ((existed (fs-directory-p fs dst)))
       (cond (existed

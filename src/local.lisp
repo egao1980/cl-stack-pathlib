@@ -361,6 +361,35 @@ symlinks to directories included."
                      (error c)
                      (%restart-create-parents fs pn)))))))))
 
+(defun %local-truename-lenient (pn)
+  "Truename of the absolute PN as a directory; when missing, the truename of
+its nearest existing ancestor with the missing names appended (links in the
+existing part resolved, unlike UIOP:TRUENAMIZE)."
+  (let ((pn (uiop:ensure-directory-pathname pn)))
+    (loop with down = '()
+          for dir = pn then (uiop:pathname-parent-directory-pathname dir)
+          for true = (uiop:probe-file* dir :truename t)
+          when true
+            do (return (uiop:merge-pathnames*
+                        (make-pathname :directory (cons :relative down) :name nil
+                                       :type nil :version nil :defaults pn)
+                        (uiop:ensure-directory-pathname true)))
+          when (null (rest (pathname-directory dir)))
+            do (return pn)
+          do (push (car (last (pathname-directory dir))) down))))
+
+;;; A directory moved or copied into itself or its descendant (#53). Both
+;;; sides resolved (links, `..`); a missing TO is judged by its nearest
+;;; existing ancestor. For rename (RENAME-P): a link SOURCE is not a
+;;; directory (the link itself moves), and TO = FROM is a no-op, not an error.
+(defun %local-dir-into-self-p (fs from to rename-p)
+  (and (fs-directory-p fs from)
+       (not (and rename-p (fs-symlink-p fs from)))
+       (let ((src (%local-truename-lenient (fs-absolute fs from)))
+             (dst (%local-truename-lenient (fs-absolute fs to))))
+         (and (uiop:subpathp dst src)
+              (not (and rename-p (uiop:pathname-equal dst src)))))))
+
 (defmethod fs-rename ((fs local-filesystem) source target &key (replace t))
   (let ((from (fs-parse fs source))
         (to (fs-parse fs target)))
@@ -370,12 +399,21 @@ symlinks to directories included."
                                :allow-create-file nil
                                :allow-create-directory nil
                                :allow-ignore nil))
+    ;; Before any change: no parent made, no file replaced (#53).
+    (when (%local-dir-into-self-p fs from to t)
+      (%reject-into-self fs from "rename"))
     (when (and (not replace) (fs-exists-p fs to))
       (restart-case
           (error 'path-exists-error :filesystem fs :path to)
         (overwrite ()
           :report (lambda (s) (format s "Replace existing ~A" to))
           (return-from fs-rename (fs-rename fs from to :replace t)))))
+    ;; A directory onto itself: a no-op, as rename(2) and memory (ECL's
+    ;; RENAME-FILE says "already exists").
+    (when (and (fs-directory-p fs from)
+               (uiop:pathname-equal (uiop:ensure-directory-pathname (fs-absolute fs from))
+                                    (uiop:ensure-directory-pathname (fs-absolute fs to))))
+      (return-from fs-rename to))
     ;; A file over an existing file (or link): rename(2) / MoveFileEx, which
     ;; replace. CL:RENAME-FILE does not replace on ECL ("... already exists").
     (if (and (not (fs-directory-p fs from))
@@ -394,6 +432,9 @@ symlinks to directories included."
                                :allow-create-file nil
                                :allow-create-directory nil
                                :allow-ignore nil))
+    ;; Before any change: no parent made, no file replaced (#53).
+    (when (%local-dir-into-self-p fs from to nil)
+      (%reject-into-self fs from "copy"))
     (when (and (not replace) (fs-exists-p fs to))
       (restart-case
           (error 'path-exists-error :filesystem fs :path to)

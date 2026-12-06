@@ -6,3 +6,5 @@ qlfile.lock
 system-index.txt
 .team-solve/
 .team-solve/
+cl-repo.lock
+.cl-repository/

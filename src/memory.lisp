@@ -311,6 +311,12 @@ named under PATHNAME as given."
                 (list :file (make-array 0 :element-type '(unsigned-byte 8)) (get-universal-time)))
           abs))))
 
+(defun %mem-key-within-p (key dir-key)
+  "True when KEY is DIR-KEY or names an entry under it."
+  (or (string= key dir-key)
+      (string= dir-key "/")
+      (uiop:string-prefix-p (concatenate 'string dir-key "/") key)))
+
 (defmethod fs-rename ((fs memory-filesystem) source target &key (replace t))
   (let* ((sk (%mem-key fs (fs-absolute fs source)))
          (tk (%mem-key fs (fs-absolute fs target)))
@@ -330,14 +336,14 @@ named under PATHNAME as given."
           (return-from fs-rename (fs-rename fs source target :replace t)))))
     (when (string= sk tk)
       (return-from fs-rename (fs-parse fs tk)))
+    ;; Before any change: no parent made, no entry replaced (#53).
+    (when (and (eq ent :dir) (%mem-key-within-p tk sk))
+      (%reject-into-self fs source "rename"))
     (fs-mkdir fs (fs-parent fs (fs-absolute fs target)) :parents t :exist-ok t)
     (when (eq ent :dir)
       (let* ((src-prefix (if (string= sk "/") "/" (concatenate 'string sk "/")))
              (tgt-prefix (if (string= tk "/") "/" (concatenate 'string tk "/")))
              (updates '()))
-        (when (uiop:string-prefix-p src-prefix tgt-prefix)
-          (error 'path-error :filesystem fs :path source
-                 :message "cannot rename directory into its descendant"))
         (maphash (lambda (k v)
                    (when (and (uiop:string-prefix-p src-prefix k)
                               (not (string= k sk)))
@@ -362,6 +368,9 @@ named under PATHNAME as given."
                                :allow-create-file nil
                                :allow-create-directory nil
                                :allow-ignore nil))
+    ;; Before any change: no parent made, no entry replaced (#53).
+    (when (and (eq ent :dir) (%mem-key-within-p tk sk))
+      (%reject-into-self fs source "copy"))
     (when (and (not replace) (gethash tk root))
       (restart-case
           (error 'path-exists-error :filesystem fs :path target)
@@ -374,9 +383,6 @@ named under PATHNAME as given."
            (let* ((src-prefix (if (string= sk "/") "/" (concatenate 'string sk "/")))
                   (tgt-prefix (if (string= tk "/") "/" (concatenate 'string tk "/")))
                   (updates '()))
-             (when (uiop:string-prefix-p src-prefix tgt-prefix)
-               (error 'path-error :filesystem fs :path source
-                      :message "cannot copy directory into its descendant"))
              (maphash (lambda (k v)
                         (when (and (uiop:string-prefix-p src-prefix k)
                                    (not (string= k sk)))
