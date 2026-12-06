@@ -53,23 +53,43 @@
         (let ((*mem-link-depth* (1+ *mem-link-depth*)))
           (when (or (member key visited :test #'string=) (> *mem-link-depth* 40))
             (%mem-symlink-loop fs key))
-          (%mem-follow-symlink fs (%mem-parent-resolved-key fs (second ent)) (cons key visited)))
+          (%mem-follow-symlink fs (%mem-link-target-key fs key (second ent))
+                               (cons key visited)))
         key)))
 
+(defun %mem-walk-key (fs dir path)
+  "Key PATH (a posix string) names, read from the directory key DIR as the
+kernel does: an absolute PATH from the root, `..` from the real directory
+reached so far, every component but the last followed. The leaf is kept, as
+lstat(2) does."
+  (let ((cur (if (and (plusp (length path)) (char= (char path 0) #\/)) "/" dir))
+        (parts (remove-if (lambda (p) (or (string= p "") (string= p ".")))
+                          (uiop:split-string path :separator "/"))))
+    (flet ((child (dir name)
+             (if (string= dir "/")
+                 (concatenate 'string "/" name)
+                 (concatenate 'string dir "/" name)))
+           (up (dir)
+             (let ((s (position #\/ dir :from-end t)))
+               (if (or (null s) (zerop s)) "/" (subseq dir 0 s)))))
+      (loop for (part . more) on parts
+            do (setf cur (if (string= part "..")
+                             (up cur)
+                             (let ((next (child cur part)))
+                               (if more (%mem-follow-symlink fs next) next)))))
+      cur)))
+
+(defun %mem-link-target-key (fs link-key target)
+  "Key the symlink at LINK-KEY names: TARGET as stored (as given to
+symlink(2)), a relative one read from the link's directory (#56)."
+  (let ((slash (position #\/ link-key :from-end t)))
+    (%mem-walk-key fs (if (or (null slash) (zerop slash)) "/" (subseq link-key 0 slash))
+                   target)))
+
 (defun %mem-parent-resolved-key (fs key)
-  "KEY with every symlink among its parent directories resolved (the leaf is
-kept, as lstat(2) does)."
-  (let ((slash (position #\/ key :from-end t)))
-    (if (or (null slash) (string= key "/"))
-        key
-        (let ((parent (if (zerop slash) "/" (subseq key 0 slash)))
-              (name (subseq key (1+ slash))))
-          (if (string= parent "/")
-              key
-              (let ((real (%mem-follow-symlink fs (%mem-parent-resolved-key fs parent))))
-                (if (string= real "/")
-                    (concatenate 'string "/" name)
-                    (concatenate 'string real "/" name))))))))
+  "KEY with every symlink among its parent directories resolved and `..`
+taken from the real parent (the leaf is kept, as lstat(2) does)."
+  (%mem-walk-key fs "/" key))
 
 (defun %mem-key (fs pathname)
   "Table key of the entry PATHNAME names: parents resolved, leaf as is."
@@ -424,7 +444,8 @@ named under PATHNAME as given."
 (defmethod fs-create-symlink ((fs memory-filesystem) link target)
   (let ((key (%mem-key fs (fs-absolute fs link))))
     (setf (gethash key (memory-fs-root fs))
-          (list :symlink (%mem-lexical-key fs (fs-absolute fs target))))
+          ;; stored as given, as symlink(2) does (#56)
+          (list :symlink (%pathname-as-posix (fs-parse fs target))))
     (fs-parse fs key)))
 
 (defmethod fs-read-symlink ((fs memory-filesystem) pathname)

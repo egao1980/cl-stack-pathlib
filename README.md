@@ -143,6 +143,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.10.3:** memory symlinks match symlink(2). `create-symlink` keeps a relative target as given (`read-symlink` answers `a.txt`, not `/a.txt`), and following it reads it from the link's directory, so the link keeps working after its directory is moved or copied. `..` in a path or a link target goes up from the real directory reached so far, as on local (#56).
+
 **0.10.2:** `fs-copy` / `copy-path` of a directory copies the tree on local too, as memory always did (local used to fail with a stream error): the target becomes a directory, entries already there and not in the source stay, files are overwritten, symlinks are copied as links, a file or link in the way of a directory is replaced. A file that would replace a directory (the target itself, or inside a copied tree) signals `path-error` before any change, on both backends (#54). `copytree` is unchanged.
 
 **0.10.1:** `fs-copy` / `copy-path` and `fs-rename` / `rename-path` of a directory onto itself or a descendant (links resolved) signal `path-error` before any change, on memory and local: no file replaced, no missing parent made, also under `with-auto-create-parents`. Renaming a directory onto itself stays a no-op. `fs-clone-tree` now resolves links for its "destination inside the source" check too (#53).
