@@ -97,7 +97,16 @@ out of DIRS and not walked."))
 (defgeneric fs-unlink (fs pathname &key missing-ok))
 (defgeneric fs-touch (fs pathname &key exist-ok))
 (defgeneric fs-rename (fs source target &key replace))
-(defgeneric fs-copy (fs source target &key replace))
+(defgeneric fs-copy (fs source target &key replace)
+  (:documentation "Copy SOURCE to TARGET on FS; → TARGET. A file is copied.
+A directory is copied as a tree: TARGET becomes a directory, entries already
+there and not in SOURCE stay, files are overwritten, symlinks are copied as
+links (never followed), a file or link in the way of a directory is
+replaced. REPLACE NIL and an existing TARGET signal PATH-EXISTS-ERROR
+(restart OVERWRITE). Refused before any change with PATH-ERROR: a directory
+into itself or a descendant; a file or link that would replace a directory,
+at TARGET or inside the copied tree. A missing SOURCE signals
+PATH-NOT-FOUND."))
 (defgeneric fs-create-symlink (fs link target))
 (defgeneric fs-read-symlink (fs pathname))
 (defgeneric fs-read-bytes (fs pathname))

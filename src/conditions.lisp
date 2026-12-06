@@ -89,6 +89,12 @@ itself or one of its descendants. Callers check before any change."
   (error 'path-error :filesystem fs :path source
          :message (format nil "cannot ~A directory into itself or its descendant" op)))
 
+(defun %reject-file-onto-directory (fs target)
+  "Signal PATH-ERROR: a copy would replace the directory TARGET with a file
+or link. Callers check before any change (#54)."
+  (error 'path-error :filesystem fs :path target
+         :message "copy target is a directory"))
+
 (defun %ensure-parent-dirs (fs path)
   (let* ((pn (if (pathnamep path) path (fs-parse fs path)))
          (parent (fs-parent fs pn)))

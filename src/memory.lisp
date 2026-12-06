@@ -377,6 +377,25 @@ named under PATHNAME as given."
         (overwrite ()
           :report (lambda (s) (format s "Replace existing ~A" target))
           (return-from fs-copy (fs-copy fs source target :replace t)))))
+    ;; A file or link never replaces a directory, at the top or inside a
+    ;; copied tree: refused before any change (#54).
+    (let ((conflict (if (eq ent :dir)
+                        (and (eq (gethash tk root) :dir)
+                             (let ((src-prefix (if (string= sk "/") "/" (concatenate 'string sk "/")))
+                                   (tgt-prefix (if (string= tk "/") "/" (concatenate 'string tk "/"))))
+                               (block scan
+                                 (maphash (lambda (k v)
+                                            (when (and (uiop:string-prefix-p src-prefix k)
+                                                       (not (eq v :dir)))
+                                              (let ((nk (concatenate 'string tgt-prefix
+                                                                     (subseq k (length src-prefix)))))
+                                                (when (eq (gethash nk root) :dir)
+                                                  (return-from scan nk)))))
+                                          root)
+                                 nil)))
+                        (and (eq (gethash tk root) :dir) tk))))
+      (when conflict
+        (%reject-file-onto-directory fs (fs-parse fs conflict))))
     (fs-mkdir fs (fs-parent fs (fs-absolute fs target)) :parents t :exist-ok t)
     (cond ((eq ent :dir)
            (setf (gethash tk root) :dir)
