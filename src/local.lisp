@@ -408,6 +408,12 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
         (overwrite ()
           :report (lambda (s) (format s "Replace existing ~A" to))
           (return-from fs-rename (fs-rename fs from to :replace t)))))
+    ;; A directory onto itself: a no-op, as rename(2) and memory (ECL's
+    ;; RENAME-FILE says "already exists").
+    (when (and (fs-directory-p fs from)
+               (uiop:pathname-equal (uiop:ensure-directory-pathname (fs-absolute fs from))
+                                    (uiop:ensure-directory-pathname (fs-absolute fs to))))
+      (return-from fs-rename to))
     ;; A file over an existing file (or link): rename(2) / MoveFileEx, which
     ;; replace. CL:RENAME-FILE does not replace on ECL ("... already exists").
     (if (and (not (fs-directory-p fs from))
