@@ -59,17 +59,22 @@
           (setf (gethash s table) :dir))))))
 
 (defun %pct-decode (s)
-  (with-output-to-string (out)
+  "Decode %XX escapes in S as UTF-8 octets; other characters stay as they are
+and a % without two hex digits is kept literally."
+  (let ((octets (make-array (length s) :element-type '(unsigned-byte 8)
+                                       :adjustable t :fill-pointer 0)))
     (loop with i = 0
           while (< i (length s))
-          do (let ((c (char s i)))
-               (if (and (char= c #\%) (<= (+ i 3) (length s)))
-                   (let ((code (ignore-errors
-                                 (parse-integer s :start (1+ i) :end (+ i 3) :radix 16))))
-                     (if code
-                         (progn (write-char (code-char code) out) (incf i 3))
-                         (progn (write-char c out) (incf i))))
-                   (progn (write-char c out) (incf i)))))))
+          do (let* ((c (char s i))
+                    (code (and (char= c #\%) (<= (+ i 3) (length s))
+                               (every (lambda (h) (digit-char-p h 16))
+                                      (subseq s (1+ i) (+ i 3)))
+                               (parse-integer s :start (1+ i) :end (+ i 3) :radix 16))))
+               (cond (code (vector-push-extend code octets) (incf i 3))
+                     (t (loop for b across (utf8-encode s :start i :end (1+ i))
+                              do (vector-push-extend b octets))
+                        (incf i)))))
+    (values (utf8-decode (coerce octets '(simple-array (unsigned-byte 8) (*)))))))
 
 (defun %pct-encode-archive (s)
   (with-output-to-string (out)

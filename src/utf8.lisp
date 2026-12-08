@@ -7,6 +7,11 @@
 ;;; continuation octets, truncated sequences. UTF8-DECODE never signals: each
 ;;; maximal ill-formed subpart becomes one U+FFFD (Unicode 15, section 3.9,
 ;;; "U+FFFD Substitution of Maximal Subparts", the WHATWG Encoding choice).
+;;;
+;;; This is the stack's dependency-free UTF-8 codec: pathlib and the tools on
+;;; it (agent-tools, doc-extract-render, ...) call it for octet <-> string.
+;;; encoding-protocol (babel) stays the codec for other charsets and for
+;;; its own DECODE / ENCODE entry points.
 
 (define-condition utf8-decoding-error (error)
   ((octets :initarg :octets :reader utf8-decoding-error-octets
@@ -57,9 +62,17 @@ its maximal subpart (at least 1)."
            (let ((ch (code-char cp)))
              (if ch (values ch len) (values nil len)))))))
 
-(defun %utf8-decode (octets start end on-error)
+(defun %utf8-truncated-p (octets i len end)
+  "Is the ill-formed sequence of LEN octets at I only cut short by END?"
+  (and (= (+ i len) end)
+       (let ((need (%utf8-lead-info (aref octets i))))
+         (and need (> need len)))))
+
+(defun %utf8-decode (octets start end on-error &optional partial)
   "Decode OCTETS[START, END). ON-ERROR is :REPLACE (U+FFFD), :NIL (return NIL)
-or a function of the octet index whose value is returned from the decode."
+or a function of the octet index whose value is returned from the decode.
+With PARTIAL, a sequence cut short by END is left undecoded.
+→ (values string index-after-the-decoded-octets)."
   (let* ((end (or end (length octets)))
          (out (make-string (- end start)))
          (i start)
@@ -68,12 +81,14 @@ or a function of the octet index whose value is returned from the decode."
     (loop while (< i end)
           do (multiple-value-bind (ch len) (%utf8-next octets i end)
                (cond (ch (setf (char out j) ch))
+                     ((and partial (%utf8-truncated-p octets i len end))
+                      (loop-finish))
                      ((eq on-error :replace) (setf (char out j) fffd))
                      ((eq on-error :nil) (return-from %utf8-decode nil))
                      (t (return-from %utf8-decode (funcall on-error i))))
                (incf i len)
                (incf j)))
-    (if (= j (length out)) out (subseq out 0 j))))
+    (values (if (= j (length out)) out (subseq out 0 j)) i)))
 
 (defun %check-octet-range (octets start end)
   (check-type octets vector)
@@ -83,11 +98,14 @@ or a function of the octet index whose value is returned from the decode."
     (error "bounding indices ~D, ~S are invalid for a vector of length ~D"
            start end (length octets))))
 
-(defun utf8-decode (octets &key (start 0) end)
+(defun utf8-decode (octets &key (start 0) end partial)
   "String from the UTF-8 OCTETS[START, END). Never signals on bad input: each
-maximal ill-formed subpart decodes to one U+FFFD REPLACEMENT CHARACTER."
+maximal ill-formed subpart decodes to one U+FFFD REPLACEMENT CHARACTER.
+PARTIAL (for octets arriving in chunks): a sequence cut short by END is left
+undecoded instead of replaced. Second value: the index after the decoded
+octets (END unless PARTIAL left a tail)."
   (%check-octet-range octets start end)
-  (%utf8-decode octets start end :replace))
+  (%utf8-decode octets start end :replace partial))
 
 (defun utf8-decode-strict (octets &key (start 0) end)
   "String from the UTF-8 OCTETS[START, END). Ill-formed input signals
