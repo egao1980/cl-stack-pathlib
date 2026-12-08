@@ -1,6 +1,6 @@
 (in-package #:cl-stack-pathlib)
 
-;;; UTF-8 codec (RFC 3629), pure Lisp so every backend decodes the same way.
+;;; UTF-8 codec (RFC 3629), the same on every backend and implementation.
 ;;;
 ;;; UTF8-DECODE-STRICT signals UTF8-DECODING-ERROR on ill-formed input:
 ;;; overlongs, surrogates, code points past U+10FFFF, stray or missing
@@ -8,10 +8,9 @@
 ;;; maximal ill-formed subpart becomes one U+FFFD (Unicode 15, section 3.9,
 ;;; "U+FFFD Substitution of Maximal Subparts", the WHATWG Encoding choice).
 ;;;
-;;; This is the stack's dependency-free UTF-8 codec: pathlib and the tools on
-;;; it (agent-tools, doc-extract-render, ...) call it for octet <-> string.
-;;; encoding-protocol (babel) stays the codec for other charsets and for
-;;; its own DECODE / ENCODE entry points.
+;;; Decoding is encoding-protocol's (0.8.0: DECODE-UTF-8-CHUNK,
+;;; UTF-8-SEQUENCE-LENGTH), the stack's one UTF-8 decoder. These functions
+;;; keep pathlib's API: its condition, restarts and :PARTIAL.
 
 (define-condition utf8-decoding-error (error)
   ((octets :initarg :octets :reader utf8-decoding-error-octets
@@ -28,67 +27,30 @@ CONTINUE (decode with U+FFFD replacement characters).")
                        i (and v (< i (length v))
                               (coerce (subseq v i (min (length v) (+ i 4))) 'list)))))))
 
-(declaim (inline %utf8-lead-info))
-(defun %utf8-lead-info (b0)
-  "(values length initial-bits lo2 hi2) for the lead octet B0, or NIL when B0
-cannot start a sequence. LO2..HI2 bounds the second octet (RFC 3629, table 3-7),
-which rules out overlongs, surrogates and code points past U+10FFFF."
-  (cond ((< b0 #x80) (values 1 b0 0 0))
-        ((< b0 #xC2) nil)
-        ((< b0 #xE0) (values 2 (logand b0 #x1F) #x80 #xBF))
-        ((= b0 #xE0) (values 3 (logand b0 #x0F) #xA0 #xBF))
-        ((= b0 #xED) (values 3 (logand b0 #x0F) #x80 #x9F))
-        ((< b0 #xF0) (values 3 (logand b0 #x0F) #x80 #xBF))
-        ((= b0 #xF0) (values 4 (logand b0 #x07) #x90 #xBF))
-        ((< b0 #xF4) (values 4 (logand b0 #x07) #x80 #xBF))
-        ((= b0 #xF4) (values 4 (logand b0 #x07) #x80 #x8F))
-        (t nil)))
-
-(defun %utf8-next (octets i end)
-  "Decode one sequence at OCTETS[I] (I < END). Returns (values char length):
-CHAR is NIL when the sequence is ill-formed, and LENGTH is then the length of
-its maximal subpart (at least 1)."
-  (multiple-value-bind (len cp lo hi) (%utf8-lead-info (aref octets i))
-    (cond ((null len) (values nil 1))
-          ((= len 1) (values (code-char cp) 1))
-          (t
-           (loop for k from 1 below len
-                 for j = (+ i k)
-                 do (when (>= j end) (return-from %utf8-next (values nil k)))
-                    (let ((b (aref octets j)))
-                      (unless (if (= k 1) (<= lo b hi) (<= #x80 b #xBF))
-                        (return-from %utf8-next (values nil k)))
-                      (setf cp (logior (ash cp 6) (logand b #x3F)))))
-           (let ((ch (code-char cp)))
-             (if ch (values ch len) (values nil len)))))))
-
-(defun %utf8-truncated-p (octets i len end)
-  "Is the ill-formed sequence of LEN octets at I only cut short by END?"
-  (and (= (+ i len) end)
-       (let ((need (%utf8-lead-info (aref octets i))))
-         (and need (> need len)))))
+(defun %utf8-first-error (octets start end)
+  "Index of the first ill-formed sequence in OCTETS[START, END), or NIL."
+  (loop with i = start
+        while (< i end)
+        do (let ((len (encoding-protocol:utf-8-sequence-length octets i end)))
+             (if (zerop len)
+                 (return i)
+                 (incf i len)))))
 
 (defun %utf8-decode (octets start end on-error &optional partial)
   "Decode OCTETS[START, END). ON-ERROR is :REPLACE (U+FFFD), :NIL (return NIL)
 or a function of the octet index whose value is returned from the decode.
 With PARTIAL, a sequence cut short by END is left undecoded.
 → (values string index-after-the-decoded-octets)."
-  (let* ((end (or end (length octets)))
-         (out (make-string (- end start)))
-         (i start)
-         (j 0)
-         (fffd (code-char #xFFFD)))
-    (loop while (< i end)
-          do (multiple-value-bind (ch len) (%utf8-next octets i end)
-               (cond (ch (setf (char out j) ch))
-                     ((and partial (%utf8-truncated-p octets i len end))
-                      (loop-finish))
-                     ((eq on-error :replace) (setf (char out j) fffd))
-                     ((eq on-error :nil) (return-from %utf8-decode nil))
-                     (t (return-from %utf8-decode (funcall on-error i))))
-               (incf i len)
-               (incf j)))
-    (values (if (= j (length out)) out (subseq out 0 j)) i)))
+  (let ((end (or end (length octets))))
+    (if (eq on-error :replace)
+        (encoding-protocol:decode-utf-8-chunk octets :start start :end end
+                                                     :final (not partial))
+        (let ((bad (%utf8-first-error octets start end)))
+          (cond ((null bad)
+                 (values (encoding-protocol:decode-utf-8-lenient octets :start start :end end)
+                         end))
+                ((eq on-error :nil) nil)
+                (t (funcall on-error bad)))))))
 
 (defun %check-octet-range (octets start end)
   (check-type octets vector)
