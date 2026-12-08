@@ -60,7 +60,7 @@ Pure Lisp, no extra dependencies. Portable defaults on `filesystem` (memory and 
 (read-lines "src/x.lisp" :start 10 :end 20)   ; → (values lines more-p), 1-based
 (with-open-path (in "a.txt" :element-type 'character) (read-line in))
 
-(content-hash "a.txt")                        ; "sha256:…" (SHA-256, FIPS 180-4)
+(content-hash "a.txt")                        ; "sha256:…" (SHA-256 via crypto-protocol)
 (octets-hash #(97 98 99))
 
 ;; atomic (temp file + rename(2)) and compare-and-swap writes
@@ -143,6 +143,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.12.1:** SHA-256 comes from crypto-protocol (0.6.0 or later): its built-in pure-Lisp code, so no crypto backend is needed; a loaded backend (ironclad, openssl) takes over. pathlib no longer carries its own copy. The new dependencies (crypto-protocol, asn1-protocol, ip-protocol) are first-party with no third-party ones; they add about 25 ms to a load from fasls. Digest strings are unchanged (crypto-protocol#23).
 
 **0.12.0:** `which` tries the `PATHEXT` extensions on Windows, as `shutil.which` does: `(which "node")` finds `node.exe`. The new `:pathext` key sets the list; the default applies to the local filesystem on Windows only.
 
