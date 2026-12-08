@@ -409,10 +409,33 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
               (copy-path child kid :replace replace))))
       dst)))
 
-(defun which (name &key path (filesystem *filesystem*))
+(defun %default-pathext ()
+  "PATHEXT entries on Windows (default .COM;.EXE;.BAT;.CMD), NIL elsewhere."
+  (when (uiop:os-windows-p)
+    (remove "" (uiop:split-string (or (uiop:getenv "PATHEXT") ".COM;.EXE;.BAT;.CMD")
+                                  :separator '(#\;))
+            :test #'string=)))
+
+(defun %which-names (name pathext)
+  "File names to try for NAME: NAME itself without PATHEXT; else NAME plus
+   each extension, with NAME first when it already ends in one."
+  (if (null pathext)
+      (list name)
+      (let ((with-ext (mapcar (lambda (ext) (concatenate 'string name ext)) pathext)))
+        (if (some (lambda (ext)
+                    (let ((n (length name)) (k (length ext)))
+                      (and (> n k) (string-equal ext name :start2 (- n k)))))
+                  pathext)
+            (cons name with-ext)
+            with-ext))))
+
+(defun which (name &key path (filesystem *filesystem*) (pathext :default))
   "First PATH entry that contains NAME (shutil.which). PATH is a string
    (`:` / `;` on Windows) or a list of directory designators. On
-   local-filesystem also requires executable-p; other backends only file-p."
+   local-filesystem also requires executable-p; other backends only file-p.
+   PATHEXT: extensions to try. :DEFAULT is the PATHEXT variable on Windows
+   for the local filesystem (so \"node\" finds node.exe), NIL otherwise. A
+   NAME that already ends in one is tried as is first."
   (let* ((sep (if (uiop:os-windows-p) #\; #\:))
          (dirs (cond
                  ((null path)
@@ -421,13 +444,18 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
                   (uiop:split-string path :separator (list sep)))
                  ((listp path) path)
                  (t (error 'path-error :message (format nil "bad PATH ~s" path)))))
-         (local-p (typep filesystem 'local-filesystem)))
+         (local-p (typep filesystem 'local-filesystem))
+         (names (%which-names name (if (eq pathext :default)
+                                       (and local-p (%default-pathext))
+                                       pathext))))
     (dolist (dir dirs)
       (unless (or (null dir) (and (stringp dir) (zerop (length dir))))
-        (let ((candidate (join (ensure-path dir :filesystem filesystem) name)))
-          (when (and (file-p candidate)
-                     (or (not local-p) (executable-p candidate)))
-            (return candidate)))))))
+        (let ((base (ensure-path dir :filesystem filesystem)))
+          (dolist (n names)
+            (let ((candidate (join base n)))
+              (when (and (file-p candidate)
+                         (or (not local-p) (executable-p candidate)))
+                (return-from which candidate)))))))))
 
 (defun create-symlink (link target)
   (let ((l (ensure-path link)))
