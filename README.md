@@ -144,7 +144,7 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
-**0.12.0:** `which` tries the `PATHEXT` extensions on Windows, as `shutil.which` does: `(which "node")` finds `node.exe`. The new `:pathext` key sets the list (NIL elsewhere).
+**0.12.0:** `which` tries the `PATHEXT` extensions on Windows, as `shutil.which` does: `(which "node")` finds `node.exe`. The new `:pathext` key sets the list; the default applies to the local filesystem on Windows only.
 
 **0.11.1:** UTF-8 decoding delegates to encoding-protocol 0.8.1 (`decode-utf-8-chunk`, `utf-8-sequence-length`), so the stack has one UTF-8 decoder. Same API, answers, condition and restarts (#61).
 

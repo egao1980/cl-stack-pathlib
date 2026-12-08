@@ -175,7 +175,10 @@
       (ok (posix= (which "node.EXE" :path "/bin" :pathext exts) "/bin/node.EXE"))
       ;; A bare name without an extension is not tried when PATHEXT is set.
       (ok (null (which "tool" :path "/opt" :pathext exts)))
-      (ok (posix= (which "tool" :path "/opt" :pathext nil) "/opt/tool")))))
+      (ok (posix= (which "tool" :path "/opt" :pathext nil) "/opt/tool"))))
+  ;; Default PATHEXT: the real PATH on Windows has cmd.exe.
+  (when (uiop:os-windows-p)
+    (ok (which "cmd"))))
 
 (deftest local-native-ops
   ;; Local backend paths that need OS calls (sb-posix on SBCL, EXT/SI + c-inline on ECL).

@@ -429,13 +429,13 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
             (cons name with-ext)
             with-ext))))
 
-(defun which (name &key path (filesystem *filesystem*) (pathext (%default-pathext)))
+(defun which (name &key path (filesystem *filesystem*) (pathext :default))
   "First PATH entry that contains NAME (shutil.which). PATH is a string
    (`:` / `;` on Windows) or a list of directory designators. On
    local-filesystem also requires executable-p; other backends only file-p.
-   PATHEXT: extensions to try (Windows: the PATHEXT variable, so \"node\"
-   finds node.exe); NIL elsewhere. A NAME that already ends in one is tried
-   as is first."
+   PATHEXT: extensions to try. :DEFAULT is the PATHEXT variable on Windows
+   for the local filesystem (so \"node\" finds node.exe), NIL otherwise. A
+   NAME that already ends in one is tried as is first."
   (let* ((sep (if (uiop:os-windows-p) #\; #\:))
          (dirs (cond
                  ((null path)
@@ -444,8 +444,10 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
                   (uiop:split-string path :separator (list sep)))
                  ((listp path) path)
                  (t (error 'path-error :message (format nil "bad PATH ~s" path)))))
-         (names (%which-names name pathext))
-         (local-p (typep filesystem 'local-filesystem)))
+         (local-p (typep filesystem 'local-filesystem))
+         (names (%which-names name (if (eq pathext :default)
+                                       (and local-p (%default-pathext))
+                                       pathext))))
     (dolist (dir dirs)
       (unless (or (null dir) (and (stringp dir) (zerop (length dir))))
         (let ((base (ensure-path dir :filesystem filesystem)))
