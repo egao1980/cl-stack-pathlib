@@ -36,6 +36,15 @@
       (ffi:c-inline (namestring follow) (:cstring :bool) :int
         "{ struct stat st; int r = (#1) ? stat(#0, &st) : lstat(#0, &st);
            @(return) = (r == 0) ? (int)st.st_mode : -errno; }")))
+  (defun %ecl-file-identity (namestring follow)
+    "(st_dev st_ino) of NAMESTRING (stat, or lstat when FOLLOW is NIL), or -errno."
+    (let ((namestring (%ecl-c namestring)))
+      (ffi:c-inline (namestring follow) (:cstring :bool) :object
+        "{ struct stat st; int r = (#1) ? stat(#0, &st) : lstat(#0, &st);
+           @(return) = (r == 0)
+             ? ecl_cons(ecl_make_unsigned_integer((cl_index)st.st_dev),
+                        ecl_cons(ecl_make_unsigned_integer((cl_index)st.st_ino), ECL_NIL))
+             : ecl_make_fixnum(-errno); }")))
   (defun %ecl-eloop ()
     (ffi:c-inline () () :int "ELOOP" :one-liner t))
   (defun %ecl-access-x-p (namestring)
@@ -622,6 +631,108 @@ the portable way)."
           (t (values nil :missing))))
   #-(and (or sbcl ecl) unix)
   (progn pathname follow nil))
+
+;;; File identity: (device inode) on POSIX, (volume-serial file-index) on
+;;; Windows. Each Lisp asks the OS through its own binding.
+
+#+(and sbcl win32)
+(defun %win32-file-identity (namestring follow)
+  "(volume-serial file-index) of NAMESTRING via CreateFileW (no access, every
+share mode, FILE_FLAG_BACKUP_SEMANTICS so directories open; and
+FILE_FLAG_OPEN_REPARSE_POINT when FOLLOW is NIL) and
+GetFileInformationByHandle. On failure (values NIL :MISSING)."
+  (let* ((null (sb-sys:int-sap 0))
+         (flags (logior #x02000000 (if follow 0 #x00200000)))
+         (handle (sb-alien:alien-funcall
+                  (sb-alien:extern-alien "CreateFileW"
+                                         (function sb-alien:system-area-pointer
+                                                   sb-win32::system-string
+                                                   (sb-alien:unsigned 32) (sb-alien:unsigned 32)
+                                                   sb-alien:system-area-pointer
+                                                   (sb-alien:unsigned 32) (sb-alien:unsigned 32)
+                                                   sb-alien:system-area-pointer))
+                  namestring 0 7 null 3 flags null)))
+    ;; INVALID_HANDLE_VALUE is (HANDLE)-1.
+    (if (= (sb-sys:sap-int handle) (ldb (byte sb-vm:n-word-bits 0) -1))
+        (values nil :missing)
+        (unwind-protect
+             (sb-alien:with-alien ((info (array (sb-alien:unsigned 32) 13)))
+               ;; BY_HANDLE_FILE_INFORMATION as 13 DWORDs: [7] volume serial,
+               ;; [11] file index high, [12] file index low.
+               (if (zerop (sb-alien:alien-funcall
+                           (sb-alien:extern-alien "GetFileInformationByHandle"
+                                                  (function sb-alien:int
+                                                            sb-alien:system-area-pointer
+                                                            sb-alien:system-area-pointer))
+                           handle (sb-alien:alien-sap info)))
+                   (values nil :missing)
+                   (list (sb-alien:deref info 7)
+                         (logior (ash (sb-alien:deref info 11) 32) (sb-alien:deref info 12)))))
+          (sb-alien:alien-funcall
+           (sb-alien:extern-alien "CloseHandle"
+                                  (function sb-alien:int sb-alien:system-area-pointer))
+           handle)))))
+
+#+abcl
+(defun %abcl-file-identity (namestring follow)
+  "(unix:dev unix:ino) through java.nio.file.Files.getAttribute. NIL NIL where
+the JVM has no unix attribute view (Windows)."
+  (let* ((path (java:jcall "toPath" (java:jnew "java.io.File" namestring)))
+         (options (if follow
+                      (java:jnew-array "java.nio.file.LinkOption" 0)
+                      (java:jnew-array-from-list
+                       "java.nio.file.LinkOption"
+                       (list (java:jfield "java.nio.file.LinkOption" "NOFOLLOW_LINKS"))))))
+    (handler-case
+        (list (java:jstatic "getAttribute" "java.nio.file.Files" path "unix:dev" options)
+              (java:jstatic "getAttribute" "java.nio.file.Files" path "unix:ino" options))
+      (java:java-exception (e)
+        (let ((cause (java:java-exception-cause e)))
+          (cond ((or (java:jinstance-of-p cause "java.lang.UnsupportedOperationException")
+                     (java:jinstance-of-p cause "java.lang.IllegalArgumentException"))
+                 (values nil nil))
+                ((search "symbolic links" (or (ignore-errors (java:jcall "getMessage" cause)) ""))
+                 (values nil :loop))
+                (t (values nil :missing))))))))
+
+(defun %local-file-identity (namestring follow)
+  "(values identity reason): IDENTITY a list of integers, else NIL and REASON
+:MISSING, :LOOP, or NIL when this Lisp has no binding."
+  #+(and sbcl unix)
+  (handler-case
+      (let ((st (if follow (sb-posix:stat namestring) (sb-posix:lstat namestring))))
+        (list (sb-posix:stat-dev st) (sb-posix:stat-ino st)))
+    (sb-posix:syscall-error (e)
+      (values nil (if (eql (sb-posix:syscall-errno e) sb-posix:eloop) :loop :missing))))
+  #+(and sbcl win32)
+  (%win32-file-identity namestring follow)
+  #+(and ecl unix)
+  (let ((r (%ecl-file-identity namestring follow)))
+    (cond ((consp r) r)
+          ((= r (- (%ecl-eloop))) (values nil :loop))
+          (t (values nil :missing))))
+  #+(and ccl (not windows))
+  ;; CCL::%STAT → (values ok mode size mtime inode uid blksize rmtime gid dev).
+  (multiple-value-bind (ok mode size mtime inode uid blksize rmtime gid dev)
+      (ccl::%stat namestring (not follow))
+    (declare (ignore mode size mtime uid blksize rmtime gid))
+    (if ok (list dev inode) (values nil :missing)))
+  #+abcl
+  (%abcl-file-identity namestring follow)
+  #-(or (and sbcl (or unix win32)) (and ecl unix) (and ccl (not windows)) abcl)
+  (progn namestring follow (values nil nil)))
+
+(defmethod fs-file-identity ((fs local-filesystem) pathname &key (follow-symlinks t))
+  (let* ((pn (fs-absolute fs pathname))
+         (namestring (handler-case (%native pn)
+                       (error () (%local-not-found fs pn)))))
+    (multiple-value-bind (identity reason) (%local-file-identity namestring follow-symlinks)
+      (cond (identity identity)
+            ((eq reason :loop)
+             (error 'symlink-loop :filesystem fs :path pn
+                                  :message "too many levels of symbolic links"))
+            ((eq reason :missing) (%local-not-found fs pn))
+            (t (%unsupported fs 'fs-file-identity pn))))))
 
 (defun %local-follow-mode (fs pathname)
   "(values file-type-bits reason) of what PATHNAME refers to, every symlink

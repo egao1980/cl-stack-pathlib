@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.12.2"
+  :version "0.13.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "egao1980"
   :license "MIT"
@@ -66,6 +66,7 @@
                (:file "walk-ignore-test")
                (:file "grep-test")
                (:file "stat-test")
+               (:file "file-identity-test")
                (:file "r4a-support")
                (:file "snapshot-test")
                (:file "area-test")

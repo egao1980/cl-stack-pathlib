@@ -144,6 +144,15 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.13.0:** `file-identity` / `fs-file-identity` name the file itself, as Python's `os.stat` `(st_dev, st_ino)`: a list of integers, compared with `equal`. `same-file-p` is `os.path.samefile`. Local backend: device + inode on POSIX (SBCL, CCL, ECL, ABCL), volume serial + file index on Windows SBCL. An in-place write or a rename keeps the identity; a file renamed over the path is another file. `:follow-symlinks nil` gives a link's own identity. A missing path signals `path-not-found`; the memory and zip backends, and a Lisp without a binding, signal `unsupported-operation` (never a made-up value).
+
+```lisp
+(let ((id (file-identity "lib.so")))
+  (reinstall)
+  (equal id (file-identity "lib.so")))   ; T when the file was left in place
+(same-file-p "a.txt" "link-to-a")        ; → T
+```
+
 **0.12.2:** Digest hex comes from encoding-protocol 0.9.0 `encode-base16 :case :lower`. A 64-octet `octets-hash` takes about 1.1 µs on SBCL (was 2.3 µs). Digest strings are unchanged.
 
 **0.12.1:** SHA-256 comes from crypto-protocol (0.6.0 or later): its built-in pure-Lisp code, so no crypto backend is needed; a loaded backend (ironclad, openssl) takes over. pathlib no longer carries its own copy. The new dependencies (crypto-protocol, asn1-protocol, ip-protocol) are first-party with no third-party ones; they add about 25 ms to a load from fasls. Digest strings are unchanged (crypto-protocol#23).

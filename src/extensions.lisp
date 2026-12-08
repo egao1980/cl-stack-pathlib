@@ -287,3 +287,21 @@ or invalid UTF-8 content."
                                        :text (grep-match-text m)))
                       matches)
               truncated-p))))
+
+(defmethod fs-file-identity ((fs filesystem) pathname &key (follow-symlinks t))
+  (declare (ignore follow-symlinks))
+  (%unsupported fs 'fs-file-identity pathname))
+
+(defun file-identity (designator &key (follow-symlinks t))
+  "FS-FILE-IDENTITY of DESIGNATOR: compare two with EQUAL, or use SAME-FILE-P."
+  (let ((p (ensure-path designator)))
+    (fs-file-identity (path-filesystem p) (path-pathname p) :follow-symlinks follow-symlinks)))
+
+(defun same-file-p (a b)
+  "True when A and B name the same file (Python's os.path.samefile): EQUAL
+FILE-IDENTITY, symlinks followed. Unlike SAME-P, which compares resolved
+paths, two hard links are the same file and a file replaced by a rename is
+not. Signals PATH-NOT-FOUND when either is missing."
+  (let ((pa (ensure-path a)))
+    (equal (file-identity pa)
+           (file-identity (ensure-path b :filesystem (path-filesystem pa))))))
