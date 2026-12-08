@@ -144,7 +144,7 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
-**0.11.1:** UTF-8 decoding delegates to encoding-protocol 0.8.0 (`decode-utf-8-chunk`, `utf-8-sequence-length`), so the stack has one UTF-8 decoder. Same API, answers, condition and restarts (#61).
+**0.11.1:** UTF-8 decoding delegates to encoding-protocol 0.8.1 (`decode-utf-8-chunk`, `utf-8-sequence-length`), so the stack has one UTF-8 decoder. Same API, answers, condition and restarts (#61).
 
 **0.11.0:** `utf8-decode :partial t` decodes octets that arrive in chunks: a sequence cut short by `end` is left undecoded, and the second value is the index after the decoded octets. This codec is the stack's dependency-free UTF-8 (agent-tools and doc-extract-render call it). `zip://` paths decode `%XX` escapes as UTF-8 (was one character per octet). `fs-mkdir` on implementations other than SBCL/ECL uses `ensure-directories-exist` (no `mkdir` process). All temp names share one OS-seeded random state (#50).
 

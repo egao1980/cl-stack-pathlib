@@ -5,7 +5,7 @@
   :license "MIT"
   :depends-on ("uiop" (:feature :sbcl "sb-posix")
                "compression-protocol" "compression-backend-chipz"
-               (:version "encoding-protocol" "0.8.0"))
+               (:version "encoding-protocol" "0.8.1"))
 
   :serial t
   :pathname "src"
