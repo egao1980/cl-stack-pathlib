@@ -162,6 +162,21 @@
     (ok (posix= (which "tool" :path '("/opt" "/bin")) "/bin/tool"))
     (ok (null (which "missing" :path "/bin")))))
 
+(deftest which-pathext
+  (with-memory-fs ()
+    (mkdir "/bin" :parents t)
+    (mkdir "/opt" :parents t)
+    (write-text "/bin/node.EXE" "x")
+    (write-text "/opt/npx.CMD" "x")
+    (write-text "/opt/tool" "x")
+    (let ((exts '(".COM" ".EXE" ".BAT" ".CMD")))
+      (ok (posix= (which "node" :path "/bin" :pathext exts) "/bin/node.EXE"))
+      (ok (posix= (which "npx" :path '("/bin" "/opt") :pathext exts) "/opt/npx.CMD"))
+      (ok (posix= (which "node.EXE" :path "/bin" :pathext exts) "/bin/node.EXE"))
+      ;; A bare name without an extension is not tried when PATHEXT is set.
+      (ok (null (which "tool" :path "/opt" :pathext exts)))
+      (ok (posix= (which "tool" :path "/opt" :pathext nil) "/opt/tool")))))
+
 (deftest local-native-ops
   ;; Local backend paths that need OS calls (sb-posix on SBCL, EXT/SI + c-inline on ECL).
   #+(and (or sbcl ecl) unix)
