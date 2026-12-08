@@ -173,6 +173,17 @@ Windows), where it is a no-op. A missing PATHNAME signals PATH-NOT-FOUND."))
   (:documentation "A FILE-STAT for PATHNAME (FOLLOW-SYMLINKS default T; NIL
 describes a symlink itself). A missing path signals PATH-NOT-FOUND."))
 
+(defgeneric fs-file-identity (fs pathname &key follow-symlinks)
+  (:documentation "The file PATHNAME names, whatever path names it: an opaque list
+of integers, compared with EQUAL. Local backend: (device inode) on POSIX,
+\(volume-serial file-index) on Windows. Two paths give EQUAL values when
+they name the same file (hard links, symlinks followed, other spellings). An
+in-place write or a rename keeps it; a file renamed over PATHNAME is another
+file. FOLLOW-SYMLINKS (default T) NIL gives a symlink's own identity.
+Signals PATH-NOT-FOUND (missing path), SYMLINK-LOOP, or UNSUPPORTED-OPERATION
+where the backend or Lisp has no file identity (the memory backend; a local
+Lisp without a binding) -- never a made-up value."))
+
 (defgeneric fs-grep (fs root pattern &key ignore include regex case-insensitive max-results)
   (:documentation "Search the files under ROOT (or the file ROOT) line by line.
 PATTERN: a string (literal substring, or a regex when REGEX is true, compiled

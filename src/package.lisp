@@ -56,6 +56,7 @@
    #:fs-chmod
    #:fs-mode
    #:fs-stat
+   #:fs-file-identity
    #:fs-grep
    #:fs-grep-matcher
    #:octets-hash
@@ -198,6 +199,8 @@
    #:with-open-path
    #:content-hash
    #:stat
+   #:file-identity
+   #:same-file-p
    #:grep
    ;; conditions
    #:path-error
