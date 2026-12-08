@@ -21,8 +21,7 @@
 
 (defun %digest-string (digest)
   "32 digest octets as \"sha256:\" + 64 lowercase hex digits."
-  (concatenate 'string "sha256:"
-               (string-downcase (encoding-protocol:encode digest :encoding :base16))))
+  (concatenate 'string "sha256:" (encoding-protocol:encode-base16 digest :case :lower)))
 
 (defun %sha256-final (state)
   "Finish STATE and return the digest string \"sha256:\" + 64 hex."
