@@ -198,7 +198,7 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
         (let ((parent (fs-parent fs pn)))
           (and (fs-directory-p fs parent)
                (ignore-errors
-                 (let ((tmp (merge-pathnames (format nil ".cl-stack-pathlib-~A" (random 1e9)) parent)))
+                 (let ((tmp (merge-pathnames (format nil ".cl-stack-pathlib-~36R" (%temp-random (expt 36 8))) parent)))
                    (unwind-protect
                         (progn (with-open-file (s tmp :direction :output :if-exists :error
                                                   :if-does-not-exist :create))
@@ -317,8 +317,7 @@ symlinks to directories included."
                (%restart-create-parents fs dir))
              #+sbcl (sb-posix:mkdir (namestring dir) #o755)
              #+ecl (si:mkdir (namestring dir) #o755)
-             #-(or sbcl ecl) (uiop:run-program (list "mkdir" (uiop:unix-namestring dir))
-                                      :ignore-error-status nil))
+             #-(or sbcl ecl) (ensure-directories-exist dir))
            dir))))
 
 (defmethod fs-rmdir ((fs local-filesystem) pathname)
@@ -746,14 +745,8 @@ which merges pathname defaults into TO."
                      :if-does-not-exist nil))
         (%local-not-found fs pn))))
 
-(defvar *atomic-random-state* nil
-  "Random state for temp file names, seeded on first use (so images started
-from one core do not pick the same names).")
-
 (defun %atomic-temp-name (target)
-  (let ((state (or *atomic-random-state*
-                   (setf *atomic-random-state* (make-random-state t)))))
-    (format nil ".~A.~(~8,'0x~).tmp" (%entry-name target) (random #x100000000 state))))
+  (format nil ".~A.~(~8,'0x~).tmp" (%entry-name target) (%temp-random #x100000000)))
 
 (defun %local-write-target (fs pathname)
   "PATHNAME, or the file its symlink chain ends in (a dangling link's target

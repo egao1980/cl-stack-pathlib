@@ -191,7 +191,7 @@ area stays open). A closed area signals AREA-ERROR."))
     (loop repeat 100
           do (let ((candidate (uiop:ensure-directory-pathname
                                (apply #'fs-make-temp fs
-                                      :prefix (format nil "area-~36R-" (random (expt 36 6)))
+                                      :prefix (format nil "area-~36R-" (%temp-random (expt 36 6)))
                                       (when parent (list :directory parent))))))
                (cond ((%posix-under-p base candidate)
                       (setf parent (fs-parent fs base)))

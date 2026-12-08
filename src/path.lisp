@@ -210,8 +210,17 @@ Windows drive is RFC 8089 path-absolute: `/C:/Users/foo` (not unix-namestring)."
 
 (defvar *temp-name-counter* 0)
 
+(defvar *temp-random-state* nil
+  "Random state for every temp name pathlib makes, seeded from the OS on first
+use: images started from one core would otherwise draw the same names.")
+
+(defun %temp-random (limit)
+  "A random integer below LIMIT for temp names (not a secret)."
+  (random limit (or *temp-random-state*
+                    (setf *temp-random-state* (make-random-state t)))))
+
 (defun %temp-name-token ()
   "A fresh name fragment for temp paths: time, a per-image counter and a
 random part, so names made within one second (or by two images) differ."
   (format nil "~D-~D-~36R" (get-universal-time) (incf *temp-name-counter*)
-          (random (expt 36 6))))
+          (%temp-random (expt 36 6))))

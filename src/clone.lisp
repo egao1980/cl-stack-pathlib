@@ -467,20 +467,16 @@ with M: the tree hook first, else the walk. → the CLONE-REPORT."
 
 ;;; --- fs-clone-file ---------------------------------------------------------------
 
-(defvar *clone-random-state* nil
-  "Random state for temp names of replaced files, seeded on first use.")
-
 (defun %clone-temp-name (fs destination)
   "A free name in DESTINATION's directory for the replacement."
-  (let ((state (or *clone-random-state* (setf *clone-random-state* (make-random-state t)))))
-    (loop repeat 100
-          for tmp = (fs-join fs (fs-parent fs destination)
-                             (format nil ".~A.clone-~(~36R~).tmp"
-                                     (fs-name fs destination) (random (expt 36 8) state)))
-          unless (or (fs-exists-p fs tmp) (fs-symlink-p fs tmp))
-            do (return tmp)
-          finally (error 'path-error :filesystem fs :path destination
-                                     :message "no free temp name for the replacement"))))
+  (loop repeat 100
+        for tmp = (fs-join fs (fs-parent fs destination)
+                           (format nil ".~A.clone-~(~36R~).tmp"
+                                   (fs-name fs destination) (%temp-random (expt 36 8))))
+        unless (or (fs-exists-p fs tmp) (fs-symlink-p fs tmp))
+          do (return tmp)
+        finally (error 'path-error :filesystem fs :path destination
+                                   :message "no free temp name for the replacement")))
 
 (defmethod fs-clone-file ((fs filesystem) source destination &key (mechanism :auto) replace)
   (check-type mechanism keyword)

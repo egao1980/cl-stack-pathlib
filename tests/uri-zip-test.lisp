@@ -131,3 +131,10 @@
              (ok (string= (read-text (as-uri (zip-path zip "b.txt"))) "beta")))
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)
         (clear-zip-filesystem-cache)))))
+
+(deftest zip-percent-decode-utf8
+  (ok (string= (map 'string #'code-char '(#x63 #x61 #x66 #xE9 #x2F #x78))
+               (cl-stack-pathlib::%pct-decode "caf%C3%A9/x")))
+  (ok (string= "a b%zz" (cl-stack-pathlib::%pct-decode "a%20b%zz")))
+  (ok (string= (map 'string #'code-char '(#xE9 #x21))
+               (cl-stack-pathlib::%pct-decode (map 'string #'code-char '(#xE9 #x25 #x32 #x31))))))

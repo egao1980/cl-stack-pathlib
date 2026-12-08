@@ -91,3 +91,21 @@
                      (read-text p))))
       (write-text p (ustr #xE9))
       (ok (string= (ustr #xE9) (read-text p))))))
+
+(deftest utf8-decode-partial
+  ;; "é€" = C3 A9 E2 82 AC; chunks end inside a sequence.
+  (let ((v (ovec #x61 #xC3 #xA9 #xE2 #x82)))
+    (multiple-value-bind (s next) (utf8-decode v :partial t)
+      (ok (string= (ustr #x61 #xE9) s))
+      (ok (= 3 next) "the cut-short E2 82 is left for the next chunk"))
+    (multiple-value-bind (s next) (utf8-decode v)
+      (ok (string= (ustr #x61 #xE9 +fffd+) s))
+      (ok (= 5 next))))
+  ;; An invalid octet at the end is replaced, not held back.
+  (multiple-value-bind (s next) (utf8-decode (ovec #x61 #xFF) :partial t)
+    (ok (string= (ustr #x61 +fffd+) s))
+    (ok (= 2 next)))
+  ;; A bad continuation inside the range is replaced even with PARTIAL.
+  (multiple-value-bind (s next) (utf8-decode (ovec #xE2 #x41 #xE2) :partial t)
+    (ok (string= (ustr +fffd+ #x41) s))
+    (ok (= 2 next))))

@@ -116,6 +116,7 @@ A pure-Lisp UTF-8 codec (RFC 3629) that behaves the same on every backend and im
 (utf8-length "héllo")                 ; → 6 octets
 (utf8-decode #(#x61 #xC3 #x0A))       ; lenient: "a�\n" (one U+FFFD per maximal bad subpart)
 (utf8-decode-strict octets :start 0 :end n)   ; signals UTF8-DECODING-ERROR
+(utf8-decode chunk :partial t)         ; => text, index; a cut-short tail is left for the next chunk
 (handler-bind ((utf8-decoding-error #'continue))   ; or (use-value "…")
   (read-text "maybe-latin1.txt"))
 (read-text "x.txt" :errors :replace)  ; never signals
@@ -142,6 +143,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.11.0:** `utf8-decode :partial t` decodes octets that arrive in chunks: a sequence cut short by `end` is left undecoded, and the second value is the index after the decoded octets. This codec is the stack's dependency-free UTF-8 (agent-tools and doc-extract-render call it). `zip://` paths decode `%XX` escapes as UTF-8 (was one character per octet). `fs-mkdir` on implementations other than SBCL/ECL uses `ensure-directories-exist` (no `mkdir` process). All temp names share one OS-seeded random state (#50).
 
 **0.10.3:** memory symlinks match symlink(2). `create-symlink` keeps a relative target as given (`read-symlink` answers `a.txt`, not `/a.txt`), and following it reads it from the link's directory, so the link keeps working after its directory is moved or copied. `..` in a path or a link target goes up from the real directory reached so far, as on local (#56).
 
