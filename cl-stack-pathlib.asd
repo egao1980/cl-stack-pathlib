@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.13.0"
+  :version "0.14.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "egao1980"
   :license "MIT"
@@ -57,7 +57,9 @@
                (:module "fixtures"
                 :components ((:static-file "gitignore-corpus.sexp")
                              (:static-file "gitignore-cases.txt")
-                             (:static-file "gen-gitignore-corpus.py")))
+                             (:static-file "gen-gitignore-corpus.py")
+                             (:static-file "umask-modes.sexp")
+                             (:static-file "gen-umask-modes.py")))
                (:file "h2a-support")
                (:file "hash-test")
                (:file "read-range-test")
@@ -77,6 +79,7 @@
                (:file "legacy-glob-test")
                (:file "symlink-p-test")
                (:file "mode-test")
+               (:file "create-mode-test")
                (:file "store-gc-test")
                (:file "journal-fakes")
                (:file "journal-test")
