@@ -1,7 +1,7 @@
 (defsystem "cl-stack-pathlib"
   :version "0.14.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("uiop" (:feature :sbcl "sb-posix")
                "compression-protocol" "compression-backend-chipz"
