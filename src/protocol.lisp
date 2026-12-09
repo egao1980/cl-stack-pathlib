@@ -156,9 +156,13 @@ CONTENT-HASH-MISMATCH with restarts OVERWRITE (write anyway) and USE-CURRENT
 (write nothing).
 
 MODE: NIL (default: an existing file keeps its mode, a new one gets the
-process default, e.g. 0644) or permission bits (an integer, LOGAND #o7777)
-given to the file before it replaces the old one. Ignored on backends without
-modes (see FS-CHMOD).
+process default, e.g. 0644) or permission bits (an integer, LOGAND #o7777).
+Local POSIX: the temp file is created with open(2) O_CREAT|O_EXCL and MODE,
+so it is never more readable than MODE; the umask applies, as in Python's
+os.open (#o666 under umask 022 gives #o644). A kept mode is set after a
+private #o600 create (mkstemp), exactly. A Lisp with no open(2) binding
+creates with the default and chmods before the rename. Ignored on backends
+without modes (see FS-CHMOD).
 
 Returns (values pathname hash written-p): HASH is the digest of the content
 now at PATHNAME (BYTES, or the current content after USE-CURRENT)."))

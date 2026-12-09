@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.14.0:** `fs-write-atomic :mode` / `write-bytes :mode` create the temp file with `open(2)` `O_CREAT|O_EXCL|O_WRONLY` and the mode (SBCL, ECL, CCL on POSIX), so a 0600 secret is never readable, not even before the rename. The umask applies, as in Python's `os.open`: `:mode #o666` under umask 022 gives 0644 (was: chmod to the exact bits). With no `:mode`, an existing file's mode is kept: the temp is created 0600 (`mkstemp`) and then set to that mode exactly. Lisps with no `open(2)` binding create with the default and chmod before the rename; Windows has no mode bits. Expected modes come from Python (`tests/fixtures/umask-modes.sexp`, 28 of 28 agree) (#68).
+
 **0.13.0:** `file-identity` / `fs-file-identity` name the file itself, as Python's `os.stat` `(st_dev, st_ino)`: a list of integers, compared with `equal`. `same-file-p` is `os.path.samefile`. Local backend: device + inode on POSIX (SBCL, CCL, ECL, ABCL), volume serial + file index on Windows SBCL. An in-place write or a rename keeps the identity; a file renamed over the path is another file. `:follow-symlinks nil` gives a link's own identity. A missing path signals `path-not-found`; the memory and zip backends, and a Lisp without a binding, signal `unsupported-operation` (never a made-up value).
 
 ```lisp

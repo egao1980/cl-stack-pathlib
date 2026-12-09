@@ -15,7 +15,7 @@
 (progn
   (ffi:clines "#include <unistd.h>" "#include <limits.h>"
               "#include <stdio.h>" "#include <sys/types.h>" "#include <sys/stat.h>"
-              "#include <errno.h>")
+              "#include <errno.h>" "#include <fcntl.h>")
   (defun %ecl-c (string)
     "STRING as a base-string holding its UTF-8 octets, one per character."
     (map 'base-string #'code-char (ext:string-to-octets string :external-format :utf-8)))
@@ -45,6 +45,14 @@
              ? ecl_cons(ecl_make_unsigned_integer((cl_index)st.st_dev),
                         ecl_cons(ecl_make_unsigned_integer((cl_index)st.st_ino), ECL_NIL))
              : ecl_make_fixnum(-errno); }")))
+  (defun %ecl-open-exclusive (namestring mode)
+    "open(2) NAMESTRING with O_CREAT|O_EXCL|O_WRONLY and MODE: the fd, or -errno."
+    (let ((namestring (%ecl-c namestring)))
+      (ffi:c-inline (namestring mode) (:cstring :int) :int
+        "{ int fd = open(#0, O_CREAT | O_EXCL | O_WRONLY, (mode_t)#1);
+           @(return) = (fd >= 0) ? fd : -errno; }")))
+  (defun %ecl-umask (mask)
+    (ffi:c-inline (mask) (:int) :int "(int)umask((mode_t)#0)" :one-liner t))
   (defun %ecl-eloop ()
     (ffi:c-inline () () :int "ELOOP" :one-liner t))
   (defun %ecl-access-x-p (namestring)
@@ -760,6 +768,63 @@ of PATHNAME fails; T when it succeeds, NIL without a stat binding."
   #+(and ecl unix) (%ecl-chmod (%native pathname) mode)
   #-(and (or sbcl ecl) unix) (progn pathname mode nil))
 
+(defun %local-umask (mask)
+  "Set the process umask to MASK; the old one, or NIL without a binding."
+  #+(and sbcl unix) (sb-posix:umask mask)
+  #+(and ecl unix) (%ecl-umask mask)
+  #-(and (or sbcl ecl) unix) (progn mask nil))
+
+#+(and ccl (not windows))
+(defparameter +ccl-create-exclusive+
+  ;; #$ reads CCL's own interface database; read at load time so other
+  ;; Lisps never see the reader macro.
+  (eval (read-from-string "(logior #$O_CREAT #$O_EXCL #$O_WRONLY)")))
+
+(defvar *atomic-write-temp-hook* nil
+  "Internal test hook: called with the temp pathname right after it is
+created, before any byte is written.")
+
+(defun %local-create-temp (fs tmp mode)
+  "A fresh octet output stream on TMP, created with
+open(O_CREAT|O_EXCL|O_WRONLY, MODE) so its permission bits are MODE minus the
+umask from the start (as os.open / mkstemp). Second value T when MODE was
+applied at create; NIL means this Lisp has no open(2) binding (Windows, or a
+Lisp other than SBCL / ECL / CCL): CL:OPEN with the process default, and the
+caller chmods afterwards."
+  (declare (ignorable mode))
+  (flet ((fail (what)
+           (error 'path-error :filesystem fs :path tmp
+                              :message (format nil "open(2) failed: ~A" what))))
+    (declare (ignorable #'fail))
+    #+(and sbcl unix)
+    (let ((fd (handler-case
+                  (sb-posix:open (%native tmp)
+                                 (logior sb-posix:o-creat sb-posix:o-excl sb-posix:o-wronly)
+                                 mode)
+                (sb-posix:syscall-error (e) (fail e)))))
+      (return-from %local-create-temp
+        (values (sb-sys:make-fd-stream fd :output t :element-type '(unsigned-byte 8)
+                                          :buffering :full :auto-close t)
+                t)))
+    #+(and ecl unix)
+    (let ((fd (%ecl-open-exclusive (%native tmp) mode)))
+      (when (minusp fd) (fail (format nil "errno ~D" (- fd))))
+      (return-from %local-create-temp
+        (values (ext:make-stream-from-fd fd :output :element-type '(unsigned-byte 8)
+                                                    :buffering :full)
+                t)))
+    #+(and ccl (not windows))
+    (let ((fd (ccl::fd-open (%native tmp) +ccl-create-exclusive+ mode)))
+      (when (minusp fd) (fail (format nil "errno ~D" (- fd))))
+      (return-from %local-create-temp
+        (values (ccl::make-fd-stream fd :direction :output
+                                        :element-type '(unsigned-byte 8) :auto-close t)
+                t)))
+    #-(or (and (or sbcl ecl) unix) (and ccl (not windows)))
+    (values (open tmp :direction :output :element-type '(unsigned-byte 8)
+                             :if-exists :error :if-does-not-exist :create)
+            nil)))
+
 (defun %local-rename (fs from to)
   "Rename FROM over TO, replacing TO: rename(2) on POSIX, MoveFileExW with
 MOVEFILE_REPLACE_EXISTING on Windows SBCL. Never CL:RENAME-FILE there,
@@ -885,22 +950,29 @@ included), so atomic writes go through links."
       (unless proceed
         (return-from fs-write-atomic (values pn current nil))))
     (ensure-directories-exist target)
-    (let ((mode (if mode
-                    (logand mode #o7777)
-                    (let ((m (%local-raw-stat target t)))
-                      (and m (logand m #o7777)))))
-          (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
-                                      (uiop:pathname-directory-pathname target)))
-          (created nil)
-          (done nil))
+    ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
+    ;; an existing file's mode is kept (mkstemp), then chmod to that mode
+    ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
+    ;; creates with the default and chmods afterwards.
+    (let* ((keep (and (null mode)
+                      (let ((m (%local-raw-stat target t)))
+                        (and m (logand m #o7777)))))
+           (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
+           (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
+                                       (uiop:pathname-directory-pathname target)))
+           (created nil)
+           (done nil))
       (unwind-protect
-           (progn
-             (with-open-file (s tmp :direction :output :element-type '(unsigned-byte 8)
-                                    :if-exists :error :if-does-not-exist :create)
-               (setf created t)
-               (write-sequence vec s)
-               (finish-output s))
-             (when mode (%local-chmod tmp mode))
+           (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
+             (setf created t)
+             (unwind-protect
+                  (progn
+                    (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
+                    (write-sequence vec s)
+                    (finish-output s))
+               (close s))
+             (cond (keep (%local-chmod tmp keep))
+                   ((and mode (not native)) (%local-chmod tmp create-mode)))
              (%local-rename fs tmp target)
              (setf done t))
         (when (and created (not done))
