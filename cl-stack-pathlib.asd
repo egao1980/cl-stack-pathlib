@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.14.5"
+  :version "0.14.6"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -96,7 +96,8 @@
                (:file "case-rename-test")
                (:file "copy-directory-test")
                (:file "symlink-relative-test")
-               (:file "dangling-symlink-test"))
+               (:file "dangling-symlink-test")
+               (:file "rescan-timing-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

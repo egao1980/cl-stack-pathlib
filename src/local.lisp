@@ -294,6 +294,36 @@ subdirectory; any other entry, a dangling link included, is a file."
     (flet ((by-name (list) (sort list #'string< :key #'namestring)))
       (values (by-name files) (by-name dirs)))))
 
+#+(and sbcl win32)
+(defun %win32-entries (dir)
+  "Entries of the directory DIR, as %POSIX-ENTRIES: one FindFirstFileW /
+FindNextFileW pass, whose data has each entry's attributes, so no entry is
+probed again (UIOP:DIRECTORY-FILES costs ~0.13 ms per entry there: #44). A
+reparse point to a directory is a subdirectory. Looked up at run time; without
+SBCL's iterator, UIOP."
+  (let ((iterate (find-symbol "NATIVE-CALL-WITH-DIRECTORY-ITERATOR" "SB-WIN32")))
+    (if (not (and iterate (fboundp iterate)))
+        (values (uiop:directory-files dir) (uiop:subdirectories dir))
+        (let* ((ns (uiop:native-namestring dir))
+               (ns (if (and (plusp (length ns))
+                            (member (char ns (1- (length ns))) '(#\\ #\/)))
+                       ns
+                       (concatenate 'string ns "\\")))
+               (files '())
+               (dirs '()))
+          (funcall iterate
+                   (lambda (next)
+                     (loop (multiple-value-bind (name kind) (funcall next)
+                             (unless name (return))
+                             (let ((full (uiop:parse-native-namestring
+                                          (concatenate 'string ns name))))
+                               (if (eq kind :directory)
+                                   (push (uiop:ensure-directory-pathname full) dirs)
+                                   (push full files))))))
+                   ns nil)
+          (flet ((by-name (list) (sort list #'string< :key #'namestring)))
+            (values (by-name files) (by-name dirs)))))))
+
 (defun %local-files (dir)
   "Non-directory entries of the directory DIR, as DIR/name. A symlink is
 listed under its own name, never as its target, dangling ones included
@@ -307,7 +337,9 @@ a directory is a subdirectory (see %LOCAL-SUBDIRECTORIES)."
   (remove-if #'%ecl-directory-link-p (%ecl-file-entries dir))
   #+(and sbcl (not win32))
   (values (%posix-entries dir))
-  #-(or ecl (and sbcl (not win32)))
+  #+(and sbcl win32)
+  (values (%win32-entries dir))
+  #-(or ecl sbcl)
   (uiop:directory-files dir))
 
 (defun %local-subdirectories (dir)
@@ -329,7 +361,9 @@ symlinks to directories included."
      :test #'equal :from-end t))
   #+(and sbcl (not win32))
   (nth-value 1 (%posix-entries dir))
-  #-(or ecl (and sbcl (not win32)))
+  #+(and sbcl win32)
+  (nth-value 1 (%win32-entries dir))
+  #-(or ecl sbcl)
   (uiop:subdirectories dir))
 
 (defmethod fs-iterdir ((fs local-filesystem) pathname)
@@ -686,12 +720,36 @@ tree FROM would replace a real directory, or NIL."
 (defun %local-not-found (fs pathname)
   (error 'path-not-found :filesystem fs :path pathname :message "file does not exist"))
 
+#+(and sbcl win32)
+(defun %win32-attribute-data (namestring)
+  "(values attributes size mtime) of NAMESTRING from one GetFileAttributesExW
+call (the link itself for a reparse point; MTIME as universal time, the
+rounding of FILE-WRITE-DATE), or NIL when it fails. SBCL's PROBE-FILE adds
+GetLongPathNameW, which opens every directory on the way: ~10x slower (#44)."
+  (sb-alien:with-alien ((data (array (sb-alien:unsigned 32) 9)))
+    ;; WIN32_FILE_ATTRIBUTE_DATA as 9 DWORDs: [0] attributes, [5] [6] last
+    ;; write FILETIME (low, high), [7] size high, [8] size low.
+    (unless (zerop (sb-alien:alien-funcall
+                    (sb-alien:extern-alien "GetFileAttributesExW"
+                                           (function sb-alien:int
+                                                     sb-win32::system-string
+                                                     sb-alien:int
+                                                     sb-alien:system-area-pointer))
+                    namestring 0 (sb-alien:alien-sap data)))
+      (values (sb-alien:deref data 0)
+              (logior (ash (sb-alien:deref data 7) 32) (sb-alien:deref data 8))
+              ;; FILETIME (100 ns since 1601) → universal time (since 1900).
+              (- (floor (logior (ash (sb-alien:deref data 6) 32) (sb-alien:deref data 5))
+                        10000000)
+                 9435484800)))))
+
 (defun %local-raw-stat (pathname follow)
   "(values st_mode size mtime) of PATHNAME via stat(2) (lstat(2) when FOLLOW
-is NIL). SIZE and MTIME may be NIL (then the caller asks the portable way).
-On failure (values NIL reason): REASON is :LOOP for ELOOP, :MISSING for any
-other error, or NIL when the implementation has no binding (the caller asks
-the portable way)."
+is NIL); GetFileAttributesExW on Windows SBCL (type bits only; NIL NIL for a
+reparse point when FOLLOW). SIZE and MTIME may be NIL (then the caller asks
+the portable way). On failure (values NIL reason): REASON is :LOOP for ELOOP,
+:MISSING for any other error, or NIL when the implementation has no binding
+(the caller asks the portable way)."
   #+(and sbcl unix)
   (let ((st (handler-case (if follow
                               (sb-posix:stat (%native pathname))
@@ -713,7 +771,20 @@ the portable way)."
     (cond ((>= mode 0) (values mode nil nil))
           ((= mode (- (%ecl-eloop))) (values nil :loop))
           (t (values nil :missing))))
-  #-(and (or sbcl ecl) unix)
+  #+(and sbcl win32)
+  (multiple-value-bind (attributes size mtime)
+      (handler-case (%win32-attribute-data (%native pathname))
+        ;; No native namestring (a wild pathname): nothing there.
+        (error () nil))
+    (cond ((null attributes) (values nil :missing))
+          ;; A reparse point (symlink, junction): its own entry when not
+          ;; following; else NIL NIL, and the portable way resolves it.
+          ((logtest attributes #x400)
+           (if follow (values nil nil) (values #o120000 nil nil)))
+          ;; FILE_ATTRIBUTE_DIRECTORY. No permission bits (FS-STAT's mode stays NIL).
+          ((logtest attributes #x10) (values #o040000 0 mtime))
+          (t (values #o100000 size mtime))))
+  #-(or (and (or sbcl ecl) unix) (and sbcl win32))
   (progn pathname follow nil))
 
 ;;; File identity: (device inode) on POSIX, (volume-serial file-index) on
@@ -1092,7 +1163,7 @@ included), so atomic writes go through links."
                               :mtime (or mtime
                                          (and (not (eq kind :symlink))
                                               (file-write-date pn)))
-                              :mode (logand raw #o7777)
+                              :mode (progn #+(and sbcl win32) nil #-(and sbcl win32) (logand raw #o7777))
                               :filesystem fs)))))))
 
 (defvar *local-filesystem* (make-local-filesystem)
