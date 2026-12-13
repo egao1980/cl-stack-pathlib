@@ -289,6 +289,74 @@
           (close-area a)
           (ok (not (journal-open-p j))))))))
 
+(deftest-parametrize area-open-cleanup-when-journal-close-signals
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; #42: a failed open closes the journal, then deletes the copy, even when
+  ;; the close signals.
+  (with-backend (work kind)
+    (with-fake-mechanisms (:fake-failing-close)
+      (let ((dir (subdir work "area-1"))
+            (base (subdir work "base-1")))
+        (area-tree base)
+        (ok (signals (let ((*fail-area-init* t))
+                       (open-area base :directory dir))))
+        (ok (not (exists-p dir)) "the copy is deleted")))))
+
+(deftest-parametrize area-close-when-the-copy-delete-fails
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; #42: a failed delete of the copy leaves no closed journal behind for
+  ;; FS-AREA-CHANGES to trip over.
+  (call-with-faulty-backend
+   kind
+   (lambda (fs work)
+     (with-fake-mechanisms (:fake-scripted)
+       ;; :DISCARD: the area stays open, the journal is closed and detached
+       ;; (the rescan answers), and a second discard finishes the job.
+       (let* ((a (fresh-area work 1))
+              (j (area-journal a)))
+         (external-write (join (area-root a) "n.txt") "n")
+         (setf (fs-fail-rmdir fs) t)
+         (ok (signals (close-area a :action :discard)))
+         (setf (fs-fail-rmdir fs) nil)
+         (ok (area-open-p a))
+         (ok (not (journal-open-p j)))
+         (ok (equal (change-summary (area-changes a :rescan t))
+                    (change-summary (area-changes a)))
+             "changes fall back to the rescan")
+         (close-area a :action :discard)
+         (ok (not (area-open-p a)))
+         (ok (not (exists-p (subdir work "area-1")))))
+       ;; :COMMIT: the base is written, so the area is closed whatever the
+       ;; clean-up does (a retry would replay a half-deleted copy).
+       (let* ((a (fresh-area work 2))
+              (j (area-journal a)))
+         (external-write (join (area-root a) "n.txt") "n")
+         (setf (fs-fail-rmdir fs) t)
+         (ok (signals (close-area a :action :commit)))
+         (setf (fs-fail-rmdir fs) nil)
+         (ok (not (area-open-p a)) "a commit that wrote the base closes the area")
+         (ok (not (journal-open-p j)))
+         (ok (string= "n" (text-at (subdir work "base-2") "n.txt")))
+         (ok (string= "aaa" (text-at (subdir work "base-2") "a.txt")) "the base is intact"))))))
+
+(deftest-parametrize area-close-when-journal-close-signals
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; #42: the copy is deleted even when the journal close signals.
+  (with-backend (work kind)
+    (with-fake-mechanisms (:fake-failing-close)
+      (let ((a (fresh-area work 1)))
+        (ok (signals (close-area a :action :discard)))
+        (ok (not (exists-p (subdir work "area-1"))) "discard: the copy is deleted")
+        (ok (area-open-p a) "and the area stays open")
+        (close-area a :action :discard)
+        (ok (not (area-open-p a)) "a second discard closes it"))
+      (let ((a (fresh-area work 2)))
+        (external-write (join (area-root a) "n.txt") "n")
+        (ok (signals (close-area a :action :commit)))
+        (ok (not (exists-p (subdir work "area-2"))) "commit: the copy is deleted")
+        (ok (not (area-open-p a)) "and the area is closed")
+        (ok (string= "n" (text-at (subdir work "base-2") "n.txt")))))))
+
 (deftest-parametrize area-journal-narrows
     ((kind) :ids ("local" "memory") (:local) (:memory))
   ;; The journal is trusted: with COMPLETE-P T only drained paths are

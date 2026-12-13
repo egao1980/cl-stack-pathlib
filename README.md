@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.14.4:** area clean-up survives a failing journal close or copy delete (#42). A failed `fs-open-area` deletes the copy even when `journal-close` signals; so do discard and commit. A commit that wrote the base leaves the area closed when the clean-up fails. A discard leaves it open with the journal detached: `fs-area-changes` rescans instead of signalling `journal-error`.
+
 **0.14.3:** the clone suite (`cl-stack-pathlib/clone-suite`) compares names modulo NFC, through `unicode-protocol` (now a dependency of the suite, with `unicode-backend-cl-unicode`). A copy to HFS+ (or a share that stores NFD) renames `é.txt` to its NFD form; the metadata law no longer reports it as one file removed and one added. A real rename is still a failure. The equivalence law still compares area changes by exact name (#49).
 
 **0.14.2:** a compare-and-swap write (`fs-write-atomic` / `write-bytes :expected-hash`) is atomic within one image: the local and memory backends hold a per-path lock (striped, on `atomic-protocol` flags) around the hash check and the rename or table update, so of two CAS writes with the same expected hash one wins and the other signals `content-hash-mismatch`. The condition is signalled after the lock is released. Across processes, and for other spellings of one file (hard links, case-folding volumes), it stays best-effort (#51).
