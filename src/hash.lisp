@@ -39,32 +39,3 @@ that is not an octet (checked before any write starts)."
       (map-into (make-array (length bytes) :element-type '(unsigned-byte 8))
                 (lambda (b) (check-type b (unsigned-byte 8)) b)
                 bytes)))
-
-;;; --- compare-and-swap ------------------------------------------------------
-
-(defun %check-expected-hash (fs pathname expected-hash current-hash-fn)
-  "CAS gate for FS-WRITE-ATOMIC. EXPECTED-HASH NIL: proceed, CURRENT-HASH-FN is
-not called. Otherwise compare it with (FUNCALL CURRENT-HASH-FN) (a digest, or
-NIL when the file is missing; :ABSENT expects NIL). On mismatch signal
-CONTENT-HASH-MISMATCH with restarts OVERWRITE and USE-CURRENT.
-Returns (values proceed-p current-hash)."
-  (check-type expected-hash (or null string (eql :absent)))
-  (if (null expected-hash)
-      (values t nil)
-      (let ((actual (funcall current-hash-fn)))
-        (if (if (eq expected-hash :absent)
-                (null actual)
-                (equal actual expected-hash))
-            (values t actual)
-            (restart-case
-                (error 'content-hash-mismatch
-                       :filesystem fs :path pathname
-                       :expected expected-hash :actual actual
-                       :message "compare-and-swap write refused")
-              (overwrite ()
-                :report (lambda (s) (format s "Write ~A anyway" pathname))
-                (values t actual))
-              (use-current ()
-                :report (lambda (s) (format s "Keep the current content of ~A, write nothing"
-                                            pathname))
-                (values nil actual)))))))

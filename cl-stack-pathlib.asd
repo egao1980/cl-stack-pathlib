@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.14.1"
+  :version "0.14.2"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -7,7 +7,9 @@
                "compression-protocol" "compression-backend-chipz"
                (:version "encoding-protocol" "0.9.0")
                ;; SHA-256 (built in, no backend needed) and hex
-               (:version "crypto-protocol" "0.6.0"))
+               (:version "crypto-protocol" "0.6.0")
+               ;; per-path locks for compare-and-swap writes
+               (:version "atomic-protocol" "0.1.2"))
 
   :serial t
   :pathname "src"
@@ -17,6 +19,7 @@
                (:file "protocol")
                (:file "path")
                (:file "hash")
+               (:file "path-lock")
                (:file "ignore")
                (:file "walk")
                (:file "local")
@@ -44,7 +47,7 @@
 
 (defsystem "cl-stack-pathlib/tests"
   :depends-on ("cl-stack-pathlib" "cl-stack-pathlib/journal-suite"
-               "cl-stack-pathlib/clone-suite" "rove")
+               "cl-stack-pathlib/clone-suite" "rove" "bordeaux-threads")
   :pathname "tests"
   :serial t
   :components ((:file "package")
@@ -64,6 +67,7 @@
                (:file "hash-test")
                (:file "read-range-test")
                (:file "atomic-write-test")
+               (:file "cas-race-test")
                (:file "ignore-test")
                (:file "walk-ignore-test")
                (:file "grep-test")
