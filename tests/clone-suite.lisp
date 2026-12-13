@@ -201,14 +201,13 @@ pathnames (directory form for a DIRECTORY)."
     ("build/sub/deep.o" "d" #o644)))
 
 (defun %base-symlinks ()
-  "(relative-path target): a file link and a directory link (never
-followed). No link ever dangles (local listings drop a dangling relative
-link: cl-stack-pathlib#41), and none points up with \"..\" (moved with its
-directory by :DIRECTORY-RENAME, such a link was left behind by an area
-discard in a trial run). FS-CLONE-TREE on \"..\" links is tested in
-tests/clone-test.lisp."
+  "(relative-path target): a file link, a directory link, a dangling link
+(cl-stack-pathlib#41) and a link up with \"..\" that :DIRECTORY-RENAME moves
+with its directory (cl-stack-pathlib#47). Links are never followed."
   '(("link" "a.txt")
-    ("lnk-dir" "src")))
+    ("lnk-dir" "src")
+    ("dangling" "missing.txt")
+    ("docs/up" "..")))
 
 (defun %make-sparse (path)
   "16 MiB, data only at both ends (a hole between, where the OS makes one)."
@@ -625,7 +624,7 @@ sorted STRING<, symlinks never followed, IGNORE as WALK."
            (%put r "build/new.o" "n"))
          '(:absent ("x.log" "y.log" "build/new.o")))
    (list :symlink-create :symlinks
-         (lambda (r) (create-symlink (join r "link2") "zero.bin")) ; never removed: #41
+         (lambda (r) (create-symlink (join r "link2") "missing-too.bin")) ; dangling: #41
          '(:present ((:added "link2"))))
    (list :symlink-retarget :symlinks
          (lambda (r)

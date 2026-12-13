@@ -267,16 +267,47 @@ on every backend, as its STAT :size (#33)."
           collect (make-pathname :name (pathname-name e) :type (pathname-type e)
                                  :version nil :defaults dir)))
 
+#+(and sbcl (not win32))
+(defun %posix-entries (dir)
+  "Entries of the directory DIR from readdir(3), names as given (no link is
+resolved, so a dangling one is listed: #41). (values files subdirectories):
+files as DIR/name, subdirectories as DIR/name/. A link to a directory is a
+subdirectory; any other entry, a dangling link included, is a file."
+  (let ((ns (uiop:native-namestring dir))
+        (files '())
+        (dirs '()))
+    (let ((handle (sb-posix:opendir ns)))
+      (unwind-protect
+           (loop for ent = (sb-posix:readdir handle)
+                 until (sb-alien:null-alien ent)
+                 do (let ((name (sb-posix:dirent-name ent)))
+                      (unless (member name '("." "..") :test #'string=)
+                        (let* ((full (concatenate 'string (string-right-trim "/" ns) "/" name))
+                               (mode (handler-case (sb-posix:stat-mode (sb-posix:stat full))
+                                       (sb-posix:syscall-error () nil))))
+                          (if (and mode (= (logand mode #o170000) #o040000))
+                              (push (uiop:ensure-directory-pathname
+                                     (uiop:parse-native-namestring full))
+                                    dirs)
+                              (push (uiop:parse-native-namestring full) files))))))
+        (sb-posix:closedir handle)))
+    (flet ((by-name (list) (sort list #'string< :key #'namestring)))
+      (values (by-name files) (by-name dirs)))))
+
 (defun %local-files (dir)
   "Non-directory entries of the directory DIR, as DIR/name. A symlink is
-listed under its own name, never as its target: ECL's UIOP:DIRECTORY-FILES
+listed under its own name, never as its target, dangling ones included
+(#41): SBCL's DIRECTORY drops a link it cannot resolve, so unix SBCL reads
+the directory with readdir(3) (%POSIX-ENTRIES). ECL's UIOP:DIRECTORY-FILES
 resolves links (a link to real.txt shows up as a second real.txt), so ECL
 asks DIRECTORY not to, and rebuilds each entry on DIR (ECL's DIRECTORY
 returns DIR's truename, /private/var/... for /var/... on macOS). A link to
-a directory is a subdirectory (see %LOCAL-SUBDIRECTORIES), as on SBCL."
+a directory is a subdirectory (see %LOCAL-SUBDIRECTORIES)."
   #+ecl
   (remove-if #'%ecl-directory-link-p (%ecl-file-entries dir))
-  #-ecl
+  #+(and sbcl (not win32))
+  (values (%posix-entries dir))
+  #-(or ecl (and sbcl (not win32)))
   (uiop:directory-files dir))
 
 (defun %local-subdirectories (dir)
@@ -296,7 +327,9 @@ symlinks to directories included."
             when (%ecl-directory-link-p f)
               collect (sub (%file-namestring* f))))
      :test #'equal :from-end t))
-  #-ecl
+  #+(and sbcl (not win32))
+  (nth-value 1 (%posix-entries dir))
+  #-(or ecl (and sbcl (not win32)))
   (uiop:subdirectories dir))
 
 (defmethod fs-iterdir ((fs local-filesystem) pathname)
