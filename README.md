@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.14.6:** faster local filesystem probes on Windows SBCL (#44). `stat`, `exists-p`, `file-p` and `directory-p` use one GetFileAttributesExW call (was `probe-file` plus a file open), and listings read FindFirstFileW data instead of probing each entry. A full area rescan of 2000 files on windows-latest: 2.67 s -> 0.33 s; `stat` 0.56 -> 0.014 ms per file. Results are unchanged; `stat` of a directory now has its mtime, as on POSIX.
+
 **0.14.5:** a case-only rename (`README.md` -> `readme.md`, `Docs` -> `docs`) on a case-insensitive volume (macOS, Windows) renames the file or directory, also with `:replace nil`: the target that "exists" is the source itself. ECL signalled "already exists" there; it now uses rename(2), as SBCL does (#48).
 
 **0.14.4:** area clean-up survives a failing journal close or copy delete (#42). A failed `fs-open-area` deletes the copy even when `journal-close` signals; so do discard and commit. A commit that wrote the base leaves the area closed when the clean-up fails. A discard leaves it open with the journal detached: `fs-area-changes` rescans instead of signalling `journal-error`.
