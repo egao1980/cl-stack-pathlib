@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.14.4"
+  :version "0.14.5"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -93,6 +93,7 @@
                (:file "clone-fakes")
                (:file "clone-test")
                (:file "copy-rename-guard-test")
+               (:file "case-rename-test")
                (:file "copy-directory-test")
                (:file "symlink-relative-test")
                (:file "dangling-symlink-test"))

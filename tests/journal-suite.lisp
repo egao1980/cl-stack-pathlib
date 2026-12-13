@@ -77,8 +77,11 @@ makes in it is deleted afterwards. :MEMORY: /work on a new memory filesystem."
 
 (defun %mv (root from to &key directory)
   "Rename FROM to TO (relative to ROOT). Local: CL:RENAME-FILE on the native
-pathnames (directory form for a DIRECTORY), not the pathlib API."
-  (if (%local-p root)
+pathnames (directory form for a DIRECTORY), not the pathlib API. A case-only
+rename goes through RENAME-PATH: on a case-insensitive volume TO \"exists\"
+(it is FROM) and ECL's RENAME-FILE refuses it (#48)."
+  (if (and (%local-p root)
+           (not (and (string-equal from to) (string/= from to))))
       (flet ((pn (rel)
                (let ((pn (path-pathname (join root rel))))
                  (if directory (uiop:ensure-directory-pathname pn) pn))))
