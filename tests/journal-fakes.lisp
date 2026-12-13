@@ -89,12 +89,20 @@
   (setf (scripted-root-at-close j) (and (directory-p (journal-root j)) t))
   nil)
 
+;;; #42: a scripted journal whose close signals (after the primary method ran).
+(defclass failing-close-journal (scripted-journal) ())
+
+(defmethod journal-close ((j failing-close-journal))
+  (call-next-method)
+  (error "injected journal-close failure"))
+
 (defparameter +fake-classes+
   '((:fake-exact . exact-journal)
     (:fake-coarse . coarse-journal)
     (:fake-overflow . overflow-journal)
     (:fake-liar . liar-journal)
-    (:fake-scripted . scripted-journal)))
+    (:fake-scripted . scripted-journal)
+    (:fake-failing-close . failing-close-journal)))
 
 (defun register-fake (name &key (rank 10) available-p)
   (let ((class (or (cdr (assoc name +fake-classes+)) (error "no fake ~S" name))))
@@ -109,6 +117,48 @@
   `(let ((*watch-mechanisms* *watch-mechanisms*))
      (dolist (n ',names) (register-fake n))
      ,@body))
+
+;;; #42: filesystems whose FS-RMDIR fails on demand, and an area whose
+;;; construction fails on demand (the last step of FS-OPEN-AREA).
+
+(defclass faulty-local-fs (local-filesystem)
+  ((fail-rmdir :initform nil :accessor fs-fail-rmdir)))
+
+(defclass faulty-memory-fs (memory-filesystem)
+  ((fail-rmdir :initform nil :accessor fs-fail-rmdir)))
+
+(defmethod fs-rmdir :around ((fs faulty-local-fs) pathname)
+  (if (fs-fail-rmdir fs) (error "injected rmdir failure on ~A" pathname) (call-next-method)))
+
+(defmethod fs-rmdir :around ((fs faulty-memory-fs) pathname)
+  (if (fs-fail-rmdir fs) (error "injected rmdir failure on ~A" pathname) (call-next-method)))
+
+(defun call-with-faulty-backend (kind fn)
+  "Call FN with a faulty filesystem of KIND (bound as *FILESYSTEM*) and an
+empty directory PATH on it."
+  (ecase kind
+    (:memory
+     (let ((fs (change-class (make-memory-filesystem) 'faulty-memory-fs)))
+       (with-filesystem (fs)
+         (mkdir "/work" :parents t)
+         (funcall fn fs (ensure-path "/work" :directory t)))))
+    (:local
+     (let ((dir (uiop:ensure-directory-pathname
+                 (merge-pathnames (format nil "cl-stack-pathlib-faulty-~36R" (random (expt 36 8)))
+                                  (uiop:temporary-directory)))))
+       (ensure-directories-exist dir)
+       (unwind-protect
+            (let ((fs (make-instance 'faulty-local-fs)))
+              (with-filesystem (fs)
+                (funcall fn fs (ensure-path (truename dir) :directory t))))
+         (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+
+(defvar *fail-area-init* nil
+  "True: making an AREA signals, after FS-OPEN-AREA attached its journal.")
+
+(defmethod initialize-instance :after ((a area) &key)
+  (when *fail-area-init*
+    (error "injected area construction failure")))
 
 (defun law-failures (failures)
   (remove-if-not (lambda (f) (eq :law (getf f :kind))) failures))

@@ -150,7 +150,8 @@ is EQUAL (same kinds, paths, modes and hashes) to the result with RESCAN T."))
   (:documentation "Close AREA. ACTION :DISCARD (default) deletes the copy;
 :KEEP leaves it on disk; :COMMIT applies FS-AREA-CHANGES to the base and then
 deletes the copy. An attached journal is closed (JOURNAL-CLOSE) before the
-copy is deleted, on every action but an aborted commit. A commit computes the
+copy is deleted, on every action but an aborted commit; the copy is deleted
+even when the close signals. A commit computes the
 changes with the full rescan (FS-AREA-CHANGES :RESCAN T: a journal is never
 trusted with what gets written) and first checks every changed path against
 the base:
@@ -160,6 +161,9 @@ nothing is written until every conflict is resolved. Base paths the area did
 not change are never touched, nor are ignored ones. Files are written with
 FS-WRITE-ATOMIC, the execute bit follows the entry mode, and directories left
 empty by removals are removed (never the base itself).
+A clean-up error (journal close, copy delete) is signalled after that: a
+commit that wrote the base leaves the area closed; a discard leaves it open,
+its journal detached (FS-AREA-CHANGES rescans), to be discarded again.
 Returns (values changes status): status :DISCARDED, :KEPT, :COMMITTED (CHANGES
 = the changes written to the base) or :ABORTED (ABORT-COMMIT; CHANGES NIL, the
 area stays open). A closed area signals AREA-ERROR."))
@@ -239,6 +243,17 @@ CUTOFF (open time - 2 s)."
   (let ((j (%area-journal area)))
     (when j
       (journal-close j))))
+
+(defun %discard-area-copy (area)
+  "Close the journal, then delete the copy, even when the close signals (#42)."
+  (unwind-protect (%close-area-journal area)
+    (%delete-tree (area-filesystem area) (%area-root area))))
+
+(defun %live-journal (area)
+  "The area's journal while it is open, else NIL. A journal closed by a
+failed clean-up is detached: FS-AREA-CHANGES falls back to the rescan (#42)."
+  (let ((j (%area-journal area)))
+    (and j (journal-open-p j) j)))
 
 (defun %covered-p (rel drained)
   "True when REL, or one of its ancestors, is a key of the EQUAL hash table DRAINED."
@@ -368,9 +383,10 @@ where the base changed too) and stage the area's content, then write."
           (setf (gethash (fs-change-path (first p)) staged) (cddr p))))
       (%apply-changes fs base writes
                       (lambda (entry) (gethash (snapshot-entry-path entry) staged))))
-    (%close-area-journal area)
-    (%delete-tree fs (%area-root area))
-    (setf (%area-state area) :closed)
+    ;; The base is written: the area is closed whatever the clean-up does, so
+    ;; a retry never replays a half-deleted copy (#42).
+    (unwind-protect (%discard-area-copy area)
+      (setf (%area-state area) :closed))
     (values (mapcar #'first plan) :committed)))
 
 ;;; --- default methods -----------------------------------------------------------
@@ -419,9 +435,9 @@ where the base changed too) and stage the area's content, then write."
                                            :entries (and j (mapcar #'%area-record-entry records)))
                  (setf done t)))
           (unless done
-            (when j
-              (journal-close j))
-            (%delete-tree fs root :keep-root existed)))))))
+            ;; The copy goes even when the close signals (#42).
+            (unwind-protect (when j (journal-close j))
+              (%delete-tree fs root :keep-root existed))))))))
 
 (defun %attach-area-journal (fs root matcher journal)
   "The journal FS-OPEN-AREA :JOURNAL JOURNAL attaches to ROOT, or NIL."
@@ -436,7 +452,7 @@ where the base changed too) and stage the area's content, then write."
 (defmethod fs-area-changes ((area area) &key rescan)
   (%check-area-open area)
   (%diff-entries (area-manifest area)
-                 (if (or rescan (null (%area-journal area)))
+                 (if (or rescan (null (%live-journal area)))
                      (%area-current-entries area) ; R4a; the journal and state untouched
                      (%journal-area-entries area))))
 
@@ -444,8 +460,7 @@ where the base changed too) and stage the area's content, then write."
   (%check-area-open area)
   (ecase action
     (:discard
-     (%close-area-journal area)
-     (%delete-tree (area-filesystem area) (%area-root area))
+     (%discard-area-copy area)
      (setf (%area-state area) :closed)
      (values nil :discarded))
     (:keep
