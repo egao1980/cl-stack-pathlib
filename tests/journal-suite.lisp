@@ -178,7 +178,7 @@ takes the area root PATH. EXPECTATION: (:empty t) or (:present ((kind path)
    (list :symlink-retarget :symlinks
          (lambda (r)
            (unlink (join r "link"))
-           (create-symlink (join r "link") "src/d.lisp")) ; not dangling: #41
+           (create-symlink (join r "link") "missing.txt")) ; dangling: #41
          '(:present ((:added "link"))))
    (list :mode-change :modes
          (lambda (r) (fs-chmod (path-filesystem r) (path-pathname (join r "run.sh")) #o755))
