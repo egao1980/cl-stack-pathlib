@@ -439,6 +439,44 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
          (and (uiop:subpathp dst src)
               (not (and rename-p (uiop:pathname-equal dst src)))))))
 
+(defun %local-case-only-rename-p (fs from to)
+  "FROM and TO differ only in the case of the last component and name one
+existing file or directory: a case-only rename on a case-insensitive volume
+(macOS, Windows). Two hard links to one file have other names: never this."
+  (flet ((dir (p) (pathname-directory (uiop:ensure-directory-pathname (fs-absolute fs p)))))
+    (let* ((a (dir from)) (b (dir to))
+           (na (car (last a))) (nb (car (last b))))
+      (and (stringp na) (stringp nb)
+           (string-equal na nb)
+           (string/= na nb)
+           (equal (butlast a) (butlast b))
+           (let ((ia (%local-file-identity (%native (fs-absolute fs from)) nil))
+                 (ib (%local-file-identity (%native (fs-absolute fs to)) nil)))
+             (and ia (equal ia ib)))))))
+
+(defun %local-file-form (fs pathname)
+  "Absolute PATHNAME with a directory form turned into its file form."
+  (let ((p (fs-absolute fs pathname)))
+    (if (or (pathname-name p) (pathname-type p))
+        p
+        (let ((dir (pathname-directory p)))
+          (make-pathname :directory (butlast dir) :name (car (last dir))
+                         :type nil :version nil :defaults p)))))
+
+(defun %local-case-rename (fs from to)
+  "Case-only rename of FROM (a file or directory) to TO (#48). rename(2) /
+MoveFileEx where pathlib has it; CL:RENAME-FILE elsewhere, through a temp
+name, since TO already \"exists\" (it is FROM)."
+  (let ((from (%local-file-form fs from))
+        (to (%local-file-form fs to)))
+    #+(or (and (or sbcl ecl) unix) (and sbcl (or win32 windows)))
+    (%local-rename fs from to)
+    #-(or (and (or sbcl ecl) unix) (and sbcl (or win32 windows)))
+    (let ((moved (rename-file from (make-pathname
+                                    :name (format nil ".pathlib-case-~36R" (random (expt 36 8)))
+                                    :type :unspecific :defaults from))))
+      (rename-file moved (if (pathname-type to) to (make-pathname :type :unspecific :defaults to))))))
+
 (defmethod fs-rename ((fs local-filesystem) source target &key (replace t))
   (let ((from (fs-parse fs source))
         (to (fs-parse fs target)))
@@ -448,6 +486,11 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
                                :allow-create-file nil
                                :allow-create-directory nil
                                :allow-ignore nil))
+    ;; Case only (README.md -> readme.md) on a case-insensitive volume: TO
+    ;; "exists" but is FROM itself. Not a replace; ECL's RENAME-FILE refuses it (#48).
+    (when (%local-case-only-rename-p fs from to)
+      (%local-case-rename fs from to)
+      (return-from fs-rename to))
     ;; Before any change: no parent made, no file replaced (#53).
     (when (%local-dir-into-self-p fs from to t)
       (%reject-into-self fs from "rename"))

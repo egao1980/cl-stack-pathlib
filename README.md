@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.14.5:** a case-only rename (`README.md` -> `readme.md`, `Docs` -> `docs`) on a case-insensitive volume (macOS, Windows) renames the file or directory, also with `:replace nil`: the target that "exists" is the source itself. ECL signalled "already exists" there; it now uses rename(2), as SBCL does (#48).
+
 **0.14.4:** area clean-up survives a failing journal close or copy delete (#42). A failed `fs-open-area` deletes the copy even when `journal-close` signals; so do discard and commit. A commit that wrote the base leaves the area closed when the clean-up fails. A discard leaves it open with the journal detached: `fs-area-changes` rescans instead of signalling `journal-error`.
 
 **0.14.3:** the clone suite (`cl-stack-pathlib/clone-suite`) compares names modulo NFC, through `unicode-protocol` (now a dependency of the suite, with `unicode-backend-cl-unicode`). A copy to HFS+ (or a share that stores NFD) renames `é.txt` to its NFD form; the metadata law no longer reports it as one file removed and one added. A real rename is still a failure. The equivalence law still compares area changes by exact name (#49).
