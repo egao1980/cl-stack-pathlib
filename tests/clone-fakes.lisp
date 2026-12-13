@@ -13,6 +13,8 @@
 ;;;   :FAKE-SHARED        SBCL unix, local only: a hard link (shares data)
 ;;;   :FAKE-LOSSY         a CLONE-TREE hook that loses mtimes and modes
 ;;;   :FAKE-PARTIAL       hands files over 1 MiB back to the copy rung
+;;;   :FAKE-NFD           a CLONE-TREE hook that renames files to NFD (HFS+)
+;;;   :FAKE-RENAMED       a CLONE-TREE hook that renames é.txt to e.txt
 ;;;   :FAKE-SIGNAL        signals CLONE-ERROR for every file named a.txt
 ;;;   :FAKE-CROSS-VOLUME  unavailable (:CROSS-VOLUME) when only the
 ;;;                       destination is under a directory "other-volume"
@@ -57,6 +59,26 @@
           (fs-set-mtime fs f (get-universal-time))
           (fs-chmod fs f #o666))))
     (clone-report-cloned report)))
+
+(defun fake-rename-files-hook (rename)
+  "A CLONE-TREE hook: the right tree, then every regular file whose name
+RENAME changes is renamed (as HFS+ stores names in NFD)."
+  (lambda (fs source destination matcher)
+    (let ((report (fs-clone-tree fs source destination :ignore matcher :mechanism :fake-clone)))
+      (dolist (triple (fs-walk fs destination))
+        (dolist (f (second triple))
+          (let* ((p (make-path f :filesystem fs))
+                 (new (funcall rename (name p))))
+            (unless (string= new (name p))
+              (fs-rename fs f (path-pathname (with-name p new)))))))
+      (clone-report-cloned report))))
+
+(defun fake-nfd-name (name)
+  (unicode-protocol:normalize name :form :nfd))
+
+(defun fake-ascii-name (name)
+  "A different name: every non-ASCII character becomes #\\e."
+  (map 'string (lambda (c) (if (< (char-code c) 128) c #\e)) name))
 
 (defun fake-hard-link (fs source destination)
   (declare (ignorable fs source destination))
@@ -107,6 +129,14 @@
     (:fake-lossy
      (register-clone-mechanism :fake-clone (fake-clone-file :fake-clone) :rank 10)
      (register-clone-mechanism :fake-lossy (fake-clone-file :fake-lossy) :clone-tree 'fake-lossy-hook))
+    (:fake-nfd
+     (register-clone-mechanism :fake-clone (fake-clone-file :fake-clone) :rank 10)
+     (register-clone-mechanism :fake-nfd (fake-clone-file :fake-nfd)
+                               :clone-tree (fake-rename-files-hook #'fake-nfd-name)))
+    (:fake-renamed
+     (register-clone-mechanism :fake-clone (fake-clone-file :fake-clone) :rank 10)
+     (register-clone-mechanism :fake-renamed (fake-clone-file :fake-renamed)
+                               :clone-tree (fake-rename-files-hook #'fake-ascii-name)))
     (:fake-partial (register-clone-mechanism :fake-partial 'fake-partial-file))
     (:fake-signal (register-clone-mechanism :fake-signal 'fake-signal-file))
     (:fake-cross-volume

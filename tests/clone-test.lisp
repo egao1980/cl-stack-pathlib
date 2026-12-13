@@ -76,6 +76,25 @@
           (when (and (eq kind :local) (unix-modes-p))
             (ok (find :mode metadata :key (lambda (f) (getf f :check))) "lost modes too"))))))
 
+(deftest-parametrize clone-suite-names-modulo-nfc
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; #49: HFS+ stores names in NFD; the tree laws hold modulo NFC.
+  (with-clone-fakes (:fake-nfd)
+    (let* ((failures (run-clone-suite :fake-nfd :backend kind))
+           (tree (remove-if-not (lambda (f) (member (getf f :step) '(:tree :no-ignore :matcher :errors)))
+                                failures)))
+      (ok (null tree) (format nil "NFD names keep the tree laws: ~S" tree)))))
+
+(deftest-parametrize clone-suite-catches-renamed-files
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; Normalization must not hide a real rename (é.txt -> e.txt).
+  (with-clone-fakes (:fake-renamed)
+    (let* ((failures (run-clone-suite :fake-renamed :backend kind))
+           (content (failures-of :content failures)))
+      (ok (find :tree content :key (lambda (f) (getf f :step))) "a rename is a content failure")
+      (ok (find :missing (failures-of :metadata failures) :key (lambda (f) (getf f :check)))
+          "and the source file is missing"))))
+
 (deftest-parametrize clone-suite-reports-unavailable
     ((kind) :ids ("local" "memory") (:local) (:memory))
   (with-clone-fakes (:fake-unsupported)

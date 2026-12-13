@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.14.3:** the clone suite (`cl-stack-pathlib/clone-suite`) compares names modulo NFC, through `unicode-protocol` (now a dependency of the suite, with `unicode-backend-cl-unicode`). A copy to HFS+ (or a share that stores NFD) renames `é.txt` to its NFD form; the metadata law no longer reports it as one file removed and one added. A real rename is still a failure. The equivalence law still compares area changes by exact name (#49).
+
 **0.14.2:** a compare-and-swap write (`fs-write-atomic` / `write-bytes :expected-hash`) is atomic within one image: the local and memory backends hold a per-path lock (striped, on `atomic-protocol` flags) around the hash check and the rename or table update, so of two CAS writes with the same expected hash one wins and the other signals `content-hash-mismatch`. The condition is signalled after the lock is released. Across processes, and for other spellings of one file (hard links, case-folding volumes), it stays best-effort (#51).
 
 **0.14.1:** local `iterdir` / `walk` list a dangling symlink (relative or absolute target) on unix SBCL: the directory is read with `readdir(3)`, names as given, since SBCL's `directory` drops a link it cannot resolve. Snapshots, area rescans and `close-area :discard` now see such links; a discard no longer fails with "Directory not empty" (#41). The clone and journal suites cover dangling links and a `..` link in a renamed directory again (#47).
