@@ -976,42 +976,45 @@ included), so atomic writes go through links."
          (target (%local-write-target fs (fs-absolute fs pn))))
     (when (fs-directory-p fs target)
       (error 'path-error :filesystem fs :path pn :message "target is a directory"))
-    (multiple-value-bind (proceed current)
-        (%check-expected-hash fs pn expected-hash
-                              (lambda ()
-                                (and (fs-file-p fs target) (fs-content-hash fs target))))
-      (unless proceed
-        (return-from fs-write-atomic (values pn current nil))))
-    (ensure-directories-exist target)
-    ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
-    ;; an existing file's mode is kept (mkstemp), then chmod to that mode
-    ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
-    ;; creates with the default and chmods afterwards.
-    (let* ((keep (and (null mode)
-                      (let ((m (%local-raw-stat target t)))
-                        (and m (logand m #o7777)))))
-           (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
-           (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
-                                       (uiop:pathname-directory-pathname target)))
-           (created nil)
-           (done nil))
-      (unwind-protect
-           (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
-             (setf created t)
-             (unwind-protect
-                  (progn
-                    (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
-                    (write-sequence vec s)
-                    (finish-output s))
-               (close s))
-             (cond (keep (%local-chmod tmp keep))
-                   ((and mode (not native)) (%local-chmod tmp create-mode)))
-             (%local-rename fs tmp target)
-             (setf done t))
-        (when (and created (not done))
-          (handler-case (delete-file tmp)
-            (file-error () nil)))))
-    (values pn (octets-hash vec) t)))
+    (flet ((write-it ()
+             (ensure-directories-exist target)
+             ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
+             ;; an existing file's mode is kept (mkstemp), then chmod to that mode
+             ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
+             ;; creates with the default and chmods afterwards.
+             (let* ((keep (and (null mode)
+                               (let ((m (%local-raw-stat target t)))
+                                 (and m (logand m #o7777)))))
+                    (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
+                    (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
+                                                (uiop:pathname-directory-pathname target)))
+                    (created nil)
+                    (done nil))
+               (unwind-protect
+                    (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
+                      (setf created t)
+                      (unwind-protect
+                           (progn
+                             (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
+                             (write-sequence vec s)
+                             (finish-output s))
+                        (close s))
+                      (cond (keep (%local-chmod tmp keep))
+                            ((and mode (not native)) (%local-chmod tmp create-mode)))
+                      (%local-rename fs tmp target)
+                      (setf done t))
+                 (when (and created (not done))
+                   (handler-case (delete-file tmp)
+                     (file-error () nil)))))))
+      ;; Check and rename under the path lock (#51).
+      (multiple-value-bind (written current)
+          (%cas-write fs pn (namestring target) expected-hash
+                      (lambda ()
+                        (and (fs-file-p fs target) (fs-content-hash fs target)))
+                      #'write-it)
+        (if written
+            (values pn (octets-hash vec) t)
+            (values pn current nil))))))
 
 (defmethod fs-chmod ((fs local-filesystem) pathname mode)
   (check-type mode (integer 0))

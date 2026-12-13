@@ -153,7 +153,12 @@ parent directories are created. Writes through a symlink (the link stays).
 EXPECTED-HASH: NIL (no check), a digest string (the current content must have
 that hash) or :ABSENT (the file must not exist). On mismatch signals
 CONTENT-HASH-MISMATCH with restarts OVERWRITE (write anyway) and USE-CURRENT
-(write nothing).
+(write nothing). Within one image the check and the write are atomic with
+respect to other FS-WRITE-ATOMIC calls on the same target name (local and
+memory backends hold a per-path lock; the condition is signalled after it is
+released): of two CAS writes with the same EXPECTED-HASH one wins and the
+other signals. Across processes, other spellings of one file (hard links,
+case-folding volumes) and plain non-atomic writes, it stays best-effort.
 
 MODE: NIL (default: an existing file keeps its mode, a new one gets the
 process default, e.g. 0644) or permission bits (an integer, LOGAND #o7777).

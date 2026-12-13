@@ -504,6 +504,7 @@ named under PATHNAME as given."
 
 (defmethod fs-write-atomic ((fs memory-filesystem) pathname bytes &key expected-hash mode)
   ;; One table update: readers see the old entry or the new one. No modes.
+  ;; The check and the update run under the path lock (#51).
   (check-type mode (or null (integer 0)))
   (let* ((abs (fs-absolute fs pathname))
          (vec (copy-seq (%coerce-octets bytes)))   ; checked + unaliased before any change
@@ -511,16 +512,16 @@ named under PATHNAME as given."
          (root (memory-fs-root fs)))
     (when (eq (gethash key root) :dir)
       (error 'path-error :filesystem fs :path abs :message "target is a directory"))
-    (multiple-value-bind (proceed current)
-        (%check-expected-hash fs abs expected-hash
-                              (lambda ()
-                                (let ((ent (%mem-file-entry fs key)))
-                                  (and ent (octets-hash (second ent))))))
-      (unless proceed
-        (return-from fs-write-atomic (values abs current nil))))
-    (fs-mkdir fs (fs-parent fs (fs-parse fs key)) :parents t :exist-ok t)
-    (setf (gethash key root) (list :file vec (get-universal-time)))
-    (values abs (octets-hash vec) t)))
+    (multiple-value-bind (written current)
+        (%cas-write fs abs key expected-hash
+                    (lambda ()
+                      (and (%mem-file-entry fs key) (fs-content-hash fs key)))
+                    (lambda ()
+                      (fs-mkdir fs (fs-parent fs (fs-parse fs key)) :parents t :exist-ok t)
+                      (setf (gethash key root) (list :file vec (get-universal-time)))))
+      (if written
+          (values abs (octets-hash vec) t)
+          (values abs current nil)))))
 
 (defmethod fs-open ((fs memory-filesystem) pathname &key (direction :input) (element-type '(unsigned-byte 8)))
   ;; Entries are replaced, never mutated in place, so the stored vector is a
