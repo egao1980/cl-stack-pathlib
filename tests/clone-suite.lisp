@@ -7,7 +7,8 @@
 ;;;
 ;;;   metadata      FS-CLONE-TREE / FS-CLONE-FILE give the source's tree:
 ;;;                 content, symlinks as links, permission bits, mtimes,
-;;;                 directories (empty ones too), ignored paths left out.
+;;;                 directories (empty ones too), ignored paths left out;
+;;;                 names compared modulo NFC (HFS+ stores NFD, #49).
 ;;;   independence  writing the clone never changes the source, and writing
 ;;;                 the source never changes the clone.
 ;;;   equivalence   the same edits give EQUAL FS-AREA-CHANGES in an area
@@ -241,6 +242,11 @@ with its directory (cl-stack-pathlib#47). Links are never followed."
 
 ;;; --- observing trees -------------------------------------------------------------
 
+(defun %nfc (name)
+  "NAME in NFC. Trees are compared modulo normalization: HFS+ (and some
+network shares) store a copied NFC name in NFD (cl-stack-pathlib#49)."
+  (unicode-protocol:normalize name :form :nfc))
+
 (defun %scan (root &key ignore)
   "→ (values entries directories): ENTRIES ((rel kind mode mtime) ...) for
 files and symlinks (MODE #o777 bits or NIL, MTIME of the file; NIL for a
@@ -249,7 +255,7 @@ sorted STRING<, symlinks never followed, IGNORE as WALK."
   (let ((entries '()) (dirs '()))
     (loop for (nil files subdirs) in (walk root :ignore ignore)
           do (dolist (p (append files subdirs))
-               (let ((r (%rel p root)))
+               (let ((r (%nfc (%rel p root))))
                  (cond ((symlink-p p) (push (list r :symlink nil nil) entries))
                        ((directory-p p) (push r dirs))
                        ((file-p p)
@@ -274,12 +280,32 @@ sorted STRING<, symlinks never followed, IGNORE as WALK."
 (defun %summary (changes)
   (mapcar (lambda (c) (list (fs-change-kind c) (fs-change-path c))) changes))
 
+(defun %same-entry-renormalized-p (removed added)
+  "True when ADDED is REMOVED under a differently normalized name."
+  (and (string= (%nfc (fs-change-path removed)) (%nfc (fs-change-path added)))
+       (eq (fs-change-old-mode removed) (fs-change-new-mode added))
+       (equal (fs-change-old-hash removed) (fs-change-new-hash added))))
+
+(defun %without-renormalized (changes)
+  "CHANGES minus each :REMOVED / :ADDED pair that only renormalized a name."
+  (let ((removed (remove :removed changes :key #'fs-change-kind :test-not #'eq))
+        (paired '()))
+    (dolist (a (remove :added changes :key #'fs-change-kind :test-not #'eq))
+      (let ((r (find-if (lambda (r) (and (not (member r paired))
+                                         (%same-entry-renormalized-p r a)))
+                        removed)))
+        (when r
+          (push r paired)
+          (push a paired))))
+    (remove-if (lambda (c) (member c paired)) changes)))
+
 (defun %tree-changes (a a-ignore b b-ignore)
-  "Summary of the snapshot changes from tree A to tree B."
+  "Summary of the snapshot changes from tree A to tree B, names compared
+modulo NFC."
   (let* ((store (make-memory-snapshot-store))
          (ia (snapshot a :ignore a-ignore :store store))
          (ib (snapshot b :ignore b-ignore :store store)))
-    (%summary (snapshot-changes ia ib :store store))))
+    (%summary (%without-renormalized (snapshot-changes ia ib :store store)))))
 
 (defun %regular-file-count (root ignore)
   (let ((store (make-memory-snapshot-store)))

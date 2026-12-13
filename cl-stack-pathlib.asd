@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.14.2"
+  :version "0.14.3"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -41,7 +41,10 @@
 
 (defsystem "cl-stack-pathlib/clone-suite"
   :description "R4c clone laws: equivalence with :copy, independence, metadata; every clone mechanism runs it"
-  :depends-on ("cl-stack-pathlib" "uiop")
+  ;; Names are compared NFC-normalized: HFS+ and some shares store NFD (#49).
+  :depends-on ("cl-stack-pathlib" "uiop"
+               (:version "unicode-protocol" "0.1.2")
+               (:version "unicode-backend-cl-unicode" "0.1.1"))
   :pathname "tests"
   :components ((:file "clone-suite")))
 
