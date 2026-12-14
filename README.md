@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.14.7:** the test suite passes on CCL (#67), which CI now runs. CCL gets the local backend's OS calls (stat/lstat, symlink, readlink, chmod, umask, mkdir, rename, readdir) through `external-call`, so symlinks, permission bits and dangling links work there as on SBCL and ECL. Paths keep `..` (`/a/b/../c`; CCL's `make-pathname` folded it away), `name` of `.gitignore` is `.gitignore`, `write-bytes` over an existing file keeps its mode, and `open-path` of octets on memory and zip works (Gray streams). As on ECL, `/..` is `/`.
+
 **0.14.6:** faster local filesystem probes on Windows SBCL (#44). `stat`, `exists-p`, `file-p` and `directory-p` use one GetFileAttributesExW call (was `probe-file` plus a file open), and listings read FindFirstFileW data instead of probing each entry. A full area rescan of 2000 files on windows-latest: 2.67 s -> 0.33 s; `stat` 0.56 -> 0.014 ms per file. Results are unchanged; `stat` of a directory now has its mtime, as on POSIX.
 
 **0.14.5:** a case-only rename (`README.md` -> `readme.md`, `Docs` -> `docs`) on a case-insensitive volume (macOS, Windows) renames the file or directory, also with `:replace nil`: the target that "exists" is the source itself. ECL signalled "already exists" there; it now uses rename(2), as SBCL does (#48).

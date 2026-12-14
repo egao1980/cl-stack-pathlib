@@ -73,16 +73,18 @@ final LF does not start an extra empty line."
 ;;; Octet input stream over a vector, on the implementation's own Gray
 ;;; streams (FS-OPEN for memory, zip and any backend without a native stream).
 
-#+(or sbcl ecl)
+#+(or sbcl ecl ccl)
 (progn
   (defclass %octet-input-stream (#+sbcl sb-gray:fundamental-binary-input-stream
-                                 #+ecl gray:fundamental-binary-input-stream)
+                                 #+ecl gray:fundamental-binary-input-stream
+                                 #+ccl ccl:fundamental-binary-input-stream)
     ((octets :initarg :octets :reader %octet-input-stream-octets)
      (pos :initform 0 :accessor %octet-input-stream-pos))
     (:documentation "Binary input stream reading the octet vector OCTETS."))
 
   (defmethod #+sbcl sb-gray:stream-read-byte #+ecl gray:stream-read-byte
-      ((s %octet-input-stream))
+    #+ccl ccl:stream-read-byte
+    ((s %octet-input-stream))
     (let ((octets (%octet-input-stream-octets s))
           (pos (%octet-input-stream-pos s)))
       (if (< pos (length octets))
@@ -90,8 +92,9 @@ final LF does not start an extra empty line."
             (setf (%octet-input-stream-pos s) (1+ pos)))
           :eof)))
 
-  (defmethod #+sbcl sb-gray:stream-read-sequence #+ecl gray:stream-read-sequence
-      ((s %octet-input-stream) sequence &optional (start 0) end)
+  (defun %octet-input-stream-fill (s sequence start end)
+    "Copy the next octets of S into SEQUENCE from START below END; the index
+after the last one written."
     (let* ((octets (%octet-input-stream-octets s))
            (pos (%octet-input-stream-pos s))
            (end (or end (length sequence)))
@@ -100,17 +103,27 @@ final LF does not start an extra empty line."
       (setf (%octet-input-stream-pos s) (+ pos n))
       (+ start n)))
 
-  (defmethod #+sbcl stream-element-type #+ecl gray:stream-element-type
-      ((s %octet-input-stream))
+  #-ccl
+  (defmethod #+sbcl sb-gray:stream-read-sequence #+ecl gray:stream-read-sequence
+    ((s %octet-input-stream) sequence &optional (start 0) end)
+    (%octet-input-stream-fill s sequence start end))
+
+  ;; CCL's READ-SEQUENCE on a Gray stream calls STREAM-READ-VECTOR.
+  #+ccl
+  (defmethod ccl:stream-read-vector ((s %octet-input-stream) vector start end)
+    (%octet-input-stream-fill s vector start end))
+
+  (defmethod #+(or sbcl ccl) stream-element-type #+ecl gray:stream-element-type
+    ((s %octet-input-stream))
     '(unsigned-byte 8)))
 
 (defun %make-octet-input-stream (fs pathname octets)
-  #+(or sbcl ecl)
+  #+(or sbcl ecl ccl)
   (progn fs pathname
-         (make-instance '%octet-input-stream :octets octets))
-  #-(or sbcl ecl)
+    (make-instance '%octet-input-stream :octets octets))
+  #-(or sbcl ecl ccl)
   (progn octets
-         (%unsupported fs "FS-OPEN of octets (needs Gray streams)" pathname)))
+    (%unsupported fs "FS-OPEN of octets (needs Gray streams)" pathname)))
 
 (defun %octets-input-stream (fs pathname octets kind)
   "Input stream of KIND (:OCTETS or :CHARACTERS, UTF-8) over OCTETS."

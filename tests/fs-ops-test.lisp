@@ -181,8 +181,9 @@
     (ok (which "cmd"))))
 
 (deftest local-native-ops
-  ;; Local backend paths that need OS calls (sb-posix on SBCL, EXT/SI + c-inline on ECL).
-  #+(and (or sbcl ecl) unix)
+  ;; Local backend paths that need OS calls (sb-posix on SBCL, EXT/SI + c-inline
+  ;; on ECL, EXTERNAL-CALL on CCL).
+  #+(and (or sbcl ecl ccl) unix)
   (let ((root (join (uiop:temporary-directory) (format nil "cl-stack-pathlib-~A" (random 1000000000)))))
     (unwind-protect
          (progn

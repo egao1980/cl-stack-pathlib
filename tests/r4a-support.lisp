@@ -71,9 +71,9 @@ directory store lives in WORK/store/)."
        ,@body)))
 
 (defun unix-modes-p ()
-  "True when the local backend has permission bits (SBCL / ECL on unix)."
-  #+(and unix (or sbcl ecl)) t
-  #-(and unix (or sbcl ecl)) nil)
+  "True when the local backend has permission bits (SBCL / ECL / CCL on unix)."
+  #+(and unix (or sbcl ecl ccl)) t
+  #-(and unix (or sbcl ecl ccl)) nil)
 
 (defun chmod (path mode)
   (cl-stack-pathlib::%local-chmod (path-pathname path) mode))
