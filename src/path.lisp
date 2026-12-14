@@ -80,7 +80,14 @@
        (or (null (pathname-type pn)) (eq (pathname-type pn) :unspecific))))
 
 (defun %file-namestring* (pn)
-  (let ((n (file-namestring pn)))
+  "Last name of PN: name.type built from the components (CCL's
+FILE-NAMESTRING escapes a leading dot, \"\\\\.gitignore\"), else the last
+directory component."
+  (let* ((name (pathname-name pn))
+         (type (pathname-type pn))
+         (n (cond ((and (stringp name) (stringp type)) (format nil "~A.~A" name type))
+                  ((stringp name) name)
+                  ((or name (and type (not (eq type :unspecific)))) (file-namestring pn)))))
     (if (and n (plusp (length n)))
         n
         (let ((dir (pathname-directory pn)))
@@ -108,6 +115,30 @@
           ((characterp d) (char-upcase d))
           ((and (stringp d) (plusp (length d))) (char-upcase (char d 0)))
           (t nil))))
+
+#+ccl
+(defun %ccl-directory-pathname (device directory)
+  "Directory pathname of DIRECTORY with each \"..\" as :UP, made without
+MAKE-PATHNAME's folding (the constructor CCL's own reader uses)."
+  (ccl::%cons-pathname (mapcar (lambda (c) (if (equal c "..") :up c)) directory)
+                       nil nil nil (or device :unspecific)))
+
+(defun %make-posix-pathname (device abs dir-comps name type)
+  "Pathname of the parsed parts. DIR-COMPS keeps \"..\" as given. CCL's
+MAKE-PATHNAME folds `b/..` away and rejects (:ABSOLUTE :UP), so CCL takes
+the directory from its namestring reader, which keeps :UP."
+  (let ((directory (when (or abs dir-comps)
+                     (cons (if abs :absolute :relative) dir-comps))))
+    #+ccl
+    (when (member ".." dir-comps :test #'string=)
+      (return-from %make-posix-pathname
+        (make-pathname :name name :type type :version nil
+                       :defaults (%ccl-directory-pathname device directory))))
+    (make-pathname :host nil
+                   ;; ECL's NAMESTRING signals on a :UNSPECIFIC device.
+                   :device (or device #-ecl :unspecific)
+                   :directory directory
+                   :name name :type type :version nil)))
 
 (defun %posix-string-to-pathname (string &key directory)
   "Parse unix STRING keeping `..` as the string component \"..\".
@@ -142,15 +173,11 @@ RFC 8089 drive: `/C:/Users/foo` and `C:/Users/foo` → device C."
                        type (subseq file (1+ dot)))))
               (t (setf name file))))
       (setf dir-comps (nreverse dir-comps))
-      ;; ECL rejects (:ABSOLUTE :UP …); `/..` is `/` on POSIX, so drop them.
-      #+ecl (when abs
-              (loop while (equal (first dir-comps) "..") do (pop dir-comps)))
-      (make-pathname :host nil
-                     ;; ECL's NAMESTRING signals on a :UNSPECIFIC device.
-                     :device (or device #-ecl :unspecific)
-                     :directory (when (or abs dir-comps)
-                                  (cons (if abs :absolute :relative) dir-comps))
-                     :name name :type type :version nil))))
+      ;; ECL and CCL reject (:ABSOLUTE :UP …); `/..` is `/` on POSIX, so drop them.
+      #+(or ecl ccl)
+      (when abs
+        (loop while (equal (first dir-comps) "..") do (pop dir-comps)))
+      (%make-posix-pathname device abs dir-comps name type))))
 
 (defun %pathname-as-posix (pn)
   "Unix namestring that renders `:BACK`/`:UP`/\"..\" as `..`.
