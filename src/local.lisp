@@ -570,6 +570,16 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
             do (return pn)
           do (push (car (last (pathname-directory dir))) down))))
 
+(defun %directory-under-p (sub base)
+  "The directory pathname SUB is BASE or inside it, compared name by name
+with EQUAL. Not UIOP:SUBPATHP: CCL's ENOUGH-NAMESTRING ignores case, so
+docs/ would be \"under\" Docs/ on a case-sensitive volume."
+  (let ((s (pathname-directory sub))
+        (b (pathname-directory base)))
+    (and (equal (pathname-device sub) (pathname-device base))
+         (<= (length b) (length s))
+         (equal b (subseq s 0 (length b))))))
+
 ;;; A directory moved or copied into itself or its descendant (#53). Both
 ;;; sides resolved (links, `..`); a missing TO is judged by its nearest
 ;;; existing ancestor. For rename (RENAME-P): a link SOURCE is not a
@@ -579,8 +589,8 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
        (not (and rename-p (fs-symlink-p fs from)))
        (let ((src (%local-truename-lenient (fs-absolute fs from)))
              (dst (%local-truename-lenient (fs-absolute fs to))))
-         (and (uiop:subpathp dst src)
-              (not (and rename-p (uiop:pathname-equal dst src)))))))
+         (and (%directory-under-p dst src)
+              (not (and rename-p (%directory-under-p src dst)))))))
 
 (defun %local-case-only-rename-p (fs from to)
   "FROM and TO differ only in the case of the last component and name one
