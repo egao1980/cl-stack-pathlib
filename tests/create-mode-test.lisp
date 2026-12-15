@@ -16,6 +16,13 @@
        (unwind-protect (progn ,@body)
          (when ,old (cl-stack-pathlib::%local-umask ,old))))))
 
+(defun umask-settable-p ()
+  "True when this Lisp can set the process umask (no JVM can: ABCL)."
+  (let ((old (cl-stack-pathlib::%local-umask #o022)))
+    (when old
+      (cl-stack-pathlib::%local-umask old)
+      t)))
+
 (defun %temp-mode-seen (p &rest args)
   "Write P atomically with ARGS; the temp file's mode right after create."
   (let (seen)
@@ -27,8 +34,8 @@
 (deftest-parametrize write-atomic-mode-matches-os-open
     ((umask) :ids (mapcar (lambda (r) (format nil "umask-~3,'0o" (first r))) *umask-modes*)
              :rows (mapcar #'first *umask-modes*))
-  (if (not (unix-modes-p))
-      (skip "file modes need SBCL / ECL on unix")
+  (if (not (and (unix-modes-p) (umask-settable-p)))
+      (skip "file modes and a settable umask needed (SBCL / ECL / CCL on unix)")
       (destructuring-bind (mkstemp pairs) (rest (assoc umask *umask-modes*))
         (with-backend (root :local)
           (with-umask (umask)

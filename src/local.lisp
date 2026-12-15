@@ -69,6 +69,20 @@
                      else { buf[n] = 0; @(return) = ecl_make_simple_base_string(buf, n); } }")))
       (and raw (%ecl-lisp raw)))))
 
+(defun %entry-pathname (dir name directory-p)
+  "DIR/NAME as a pathname built from components (a directory form when
+DIRECTORY-P): NAME is split at its last dot, a leading dot kept in the name.
+No namestring parser is involved, so .gitignore stays one name (CCL's parser
+reads it as type \"gitignore\")."
+  (if directory-p
+      (make-pathname :directory (append (pathname-directory dir) (list name))
+                     :name nil :type nil :version nil :defaults dir)
+      (let ((dot (position #\. name :from-end t)))
+        (if (and dot (plusp dot))
+            (make-pathname :name (subseq name 0 dot) :type (subseq name (1+ dot))
+                           :version nil :defaults dir)
+            (make-pathname :name name :type nil :version nil :defaults dir)))))
+
 ;;; CCL has no exported lstat/readlink/symlink. Names go to libc through
 ;;; WITH-FILENAME-CSTRS (UTF-8, the bytes OPEN uses); stat(2) through
 ;;; CCL::%STAT, the call CCL's own PROBE-FILE makes.
@@ -130,9 +144,7 @@ FOLLOW is NIL); on failure (values NIL :LOOP) or (values NIL :MISSING)."
       (zerop (ccl:external-call "truncate" :address p :signed-doubleword length
                                            :signed-fullword))))
   (defun %ccl-entries (dir)
-    "Entries of the directory DIR from readdir(3), as %POSIX-ENTRIES. Each
-name is split at its last dot here: CCL's namestring parser reads
-\".gitignore\" as type \"gitignore\" with no name."
+    "Entries of the directory DIR from readdir(3), as %POSIX-ENTRIES."
     (let* ((ns (uiop:native-namestring dir))
            (handle (ccl::%open-dir ns))
            (files '())
@@ -145,20 +157,107 @@ name is split at its last dot here: CCL's namestring parser reads
                         (let* ((full (concatenate 'string (string-right-trim "/" ns) "/" name))
                                (mode (%ccl-stat full t)))
                           (if (and mode (= (logand mode #o170000) #o040000))
-                              (push (make-pathname :directory (append (pathname-directory dir)
-                                                                      (list name))
-                                                   :name nil :type nil :version nil
-                                                   :defaults dir)
-                                    dirs)
-                              (let ((dot (position #\. name :from-end t)))
-                                (push (if (and dot (plusp dot))
-                                          (make-pathname :name (subseq name 0 dot)
-                                                         :type (subseq name (1+ dot))
-                                                         :version nil :defaults dir)
-                                          (make-pathname :name name :type nil
-                                                         :version nil :defaults dir))
-                                      files))))))
+                              (push (%entry-pathname dir name t) dirs)
+                              (push (%entry-pathname dir name nil) files)))))
           (ccl::close-dir handle)))
+      (flet ((by-name (list) (sort list #'string< :key #'namestring)))
+        (values (by-name files) (by-name dirs))))))
+
+;;; ABCL: the local backend's OS calls through java.nio.file (Files, unix:*
+;;; attributes). A Java exception becomes a reason: :MISSING, :LOOP, or NIL
+;;; when the JVM has no such view (unix:mode on Windows).
+#+abcl
+(progn
+  (defun %abcl-path (namestring)
+    "java.nio.file.Path of NAMESTRING, kept relative when it is relative."
+    (java:jcall "toPath" (java:jnew "java.io.File" namestring)))
+  (defun %abcl-link-options (follow)
+    (if follow
+        (java:jnew-array "java.nio.file.LinkOption" 0)
+        (java:jnew-array-from-list
+         "java.nio.file.LinkOption"
+         (list (java:jfield "java.nio.file.LinkOption" "NOFOLLOW_LINKS")))))
+  (defun %abcl-failure-reason (e)
+    (let ((cause (java:java-exception-cause e)))
+      (cond ((or (java:jinstance-of-p cause "java.lang.UnsupportedOperationException")
+                 (java:jinstance-of-p cause "java.lang.IllegalArgumentException"))
+             nil)
+            ((search "symbolic links" (or (ignore-errors (java:jcall "getMessage" cause)) ""))
+             :loop)
+            (t :missing))))
+  (defun %abcl-stat (namestring follow)
+    "(values st_mode size mtime-universal) of NAMESTRING (the link itself when
+FOLLOW is NIL), or (values NIL reason)."
+    (handler-case
+        (let* ((path (%abcl-path namestring))
+               (options (%abcl-link-options follow))
+               (mode (java:jstatic "getAttribute" "java.nio.file.Files" path "unix:mode" options))
+               (size (java:jstatic "getAttribute" "java.nio.file.Files" path "size" options))
+               (millis (java:jcall "toMillis"
+                                   (java:jstatic "getAttribute" "java.nio.file.Files"
+                                                 path "lastModifiedTime" options))))
+          ;; Unix epoch milliseconds → universal time.
+          (values mode size (+ (floor millis 1000) 2208988800)))
+      (java:java-exception (e) (values nil (%abcl-failure-reason e)))))
+  (defun %abcl-symlink-p (namestring)
+    (java:jstatic "isSymbolicLink" "java.nio.file.Files" (%abcl-path namestring)))
+  (defun %abcl-symlink (target link)
+    "Make LINK point at TARGET, as written. T, or NIL when it fails."
+    (handler-case
+        (progn (java:jstatic "createSymbolicLink" "java.nio.file.Files"
+                             (%abcl-path link) (%abcl-path target)
+                             (java:jnew-array "java.nio.file.attribute.FileAttribute" 0))
+          t)
+      (java:java-exception () nil)))
+  (defun %abcl-readlink (namestring)
+    "Target of the link NAMESTRING as written, or NIL."
+    (handler-case
+        (java:jcall (java:jmethod "java.lang.Object" "toString")
+                    (java:jstatic "readSymbolicLink" "java.nio.file.Files"
+                                  (%abcl-path namestring)))
+      (java:java-exception () nil)))
+  (defun %abcl-chmod (namestring mode)
+    (handler-case
+        (progn (java:jstatic "setAttribute" "java.nio.file.Files" (%abcl-path namestring)
+                             "unix:mode" (java:jnew "java.lang.Integer" mode)
+                             (%abcl-link-options t))
+          t)
+      (java:java-exception () nil)))
+  (defun %abcl-executable-p (namestring)
+    (java:jstatic "isExecutable" "java.nio.file.Files" (%abcl-path namestring)))
+  (defun %abcl-rename (from to)
+    "Files.move with ATOMIC_MOVE: rename(2), replacing TO. T, or NIL."
+    (handler-case
+        (progn (java:jstatic "move" "java.nio.file.Files" (%abcl-path from) (%abcl-path to)
+                             (java:jnew-array-from-list
+                              "java.nio.file.CopyOption"
+                              (list (java:jfield "java.nio.file.StandardCopyOption"
+                                                 "ATOMIC_MOVE"))))
+          t)
+      (java:java-exception () nil)))
+  (defun %abcl-entries (dir)
+    "Entries of the directory DIR from a DirectoryStream, as %POSIX-ENTRIES.
+Methods are looked up on the public interfaces: the JDK's implementation
+classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
+    (let ((files '())
+          (dirs '())
+          (stream (java:jstatic "newDirectoryStream" "java.nio.file.Files"
+                                (%abcl-path (uiop:native-namestring dir))))
+          (iterator (java:jmethod "java.lang.Iterable" "iterator"))
+          (has-next (java:jmethod "java.util.Iterator" "hasNext"))
+          (next (java:jmethod "java.util.Iterator" "next"))
+          (file-name (java:jmethod "java.nio.file.Path" "getFileName"))
+          (to-string (java:jmethod "java.lang.Object" "toString")))
+      (unwind-protect
+           (let ((it (java:jcall iterator stream)))
+             (loop while (java:jcall has-next it)
+                   do (let* ((entry (java:jcall next it))
+                             (name (java:jcall to-string (java:jcall file-name entry))))
+                        (if (java:jstatic "isDirectory" "java.nio.file.Files" entry
+                                          (%abcl-link-options t))
+                            (push (%entry-pathname dir name t) dirs)
+                            (push (%entry-pathname dir name nil) files)))))
+        (java:jcall (java:jmethod "java.io.Closeable" "close") stream))
       (flet ((by-name (list) (sort list #'string< :key #'namestring)))
         (values (by-name files) (by-name dirs))))))
 
@@ -296,13 +395,19 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
   #+(and ccl unix)
   (let ((mode (ignore-errors (%ccl-stat (%link-namestring fs pathname) nil))))
     (and mode (= (logand mode #o170000) #o120000)))
-  #-(or sbcl ecl (and ccl unix)) nil)
+  #+abcl
+  (and (ignore-errors (%abcl-symlink-p (%link-namestring fs pathname))) t)
+  #-(or sbcl ecl (and ccl unix) abcl) nil)
 
 (defmethod fs-readable-p ((fs local-filesystem) pathname)
-  ;; CCL cannot OPEN a directory: ask access(2) there.
+  ;; CCL and ABCL cannot OPEN a directory: ask access(2) / Files.isReadable.
   #+(and ccl unix)
   (and (ignore-errors (%ccl-access-p (%native (fs-parse fs pathname)) 4)) t)
-  #-(and ccl unix)
+  #+abcl
+  (and (ignore-errors (java:jstatic "isReadable" "java.nio.file.Files"
+                                    (%abcl-path (%native (fs-parse fs pathname)))))
+       t)
+  #-(or (and ccl unix) abcl)
   (ignore-errors
     (with-open-file (s (fs-parse fs pathname) :direction :input :if-does-not-exist nil)
       (and s t))))
@@ -332,7 +437,9 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
   (%ecl-access-x-p (namestring (fs-parse fs pathname)))
   #+(and ccl unix)
   (%ccl-access-p (%native (fs-parse fs pathname)) 1)
-  #-(or sbcl ecl (and ccl unix)) nil)
+  #+abcl
+  (and (ignore-errors (%abcl-executable-p (%native (fs-parse fs pathname)))) t)
+  #-(or sbcl ecl (and ccl unix) abcl) nil)
 
 (defmethod fs-file-size ((fs local-filesystem) pathname)
   "Bytes in the file PATHNAME (a final link is followed). A directory is 0
@@ -430,7 +537,7 @@ SBCL's iterator, UIOP."
   "Non-directory entries of the directory DIR, as DIR/name. A symlink is
 listed under its own name, never as its target, dangling ones included
 (#41): SBCL's DIRECTORY drops a link it cannot resolve, so unix SBCL (and
-CCL) read the directory with readdir(3) (%POSIX-ENTRIES). ECL's
+CCL, ABCL) read the directory itself (%POSIX-ENTRIES). ECL's
 UIOP:DIRECTORY-FILES resolves links (a link to real.txt shows up as a second
 real.txt), so ECL asks DIRECTORY not to, and rebuilds each entry on DIR
 (ECL's DIRECTORY returns DIR's truename, /private/var/... for /var/... on
@@ -443,7 +550,9 @@ macOS). A link to a directory is a subdirectory (see %LOCAL-SUBDIRECTORIES)."
   (values (%win32-entries dir))
   #+(and ccl unix)
   (values (%ccl-entries dir))
-  #-(or ecl sbcl (and ccl unix))
+  #+abcl
+  (values (%abcl-entries dir))
+  #-(or ecl sbcl (and ccl unix) abcl)
   (uiop:directory-files dir))
 
 (defun %local-subdirectories (dir)
@@ -469,7 +578,9 @@ symlinks to directories included."
   (nth-value 1 (%win32-entries dir))
   #+(and ccl unix)
   (nth-value 1 (%ccl-entries dir))
-  #-(or ecl sbcl (and ccl unix))
+  #+abcl
+  (nth-value 1 (%abcl-entries dir))
+  #-(or ecl sbcl (and ccl unix) abcl)
   (uiop:subdirectories dir))
 
 (defmethod fs-iterdir ((fs local-filesystem) pathname)
@@ -516,9 +627,23 @@ symlinks to directories included."
 (defmethod fs-rmdir ((fs local-filesystem) pathname)
   (uiop:delete-empty-directory (uiop:ensure-directory-pathname (fs-parse fs pathname))))
 
+(defun %local-delete-file (fs pn)
+  "Delete the file or link PN (a link itself, never its target); FILE-ERROR
+when it cannot. ABCL's DELETE-FILE leaves a dangling link in place, so ABCL
+calls Files.delete (refusing a directory, as DELETE-FILE does)."
+  #+abcl
+  (let ((path (%abcl-path (%link-namestring fs pn))))
+    (when (java:jstatic "isDirectory" "java.nio.file.Files" path (%abcl-link-options nil))
+      (error 'file-error :pathname pn))
+    (handler-case (java:jstatic "delete" "java.nio.file.Files" path)
+      (java:java-exception ()
+        (error 'file-error :pathname pn))))
+  #-abcl
+  (progn fs (delete-file pn)))
+
 (defmethod fs-unlink ((fs local-filesystem) pathname &key (missing-ok nil))
   (let ((pn (fs-parse fs pathname)))
-    (handler-case (progn (delete-file pn) t)
+    (handler-case (progn (%local-delete-file fs pn) t)
       (file-error ()
         (return-from fs-unlink
           (if missing-ok
@@ -622,9 +747,9 @@ MoveFileEx where pathlib has it; CL:RENAME-FILE elsewhere, through a temp
 name, since TO already \"exists\" (it is FROM)."
   (let ((from (%local-file-form fs from))
         (to (%local-file-form fs to)))
-    #+(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)))
+    #+(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
     (%local-rename fs from to)
-    #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)))
+    #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
     (let ((moved (rename-file from (make-pathname
                                     :name (format nil ".pathlib-case-~36R" (random (expt 36 8)))
                                     :type :unspecific :defaults from))))
@@ -668,6 +793,22 @@ name, since TO already \"exists\" (it is FROM)."
         (rename-file from to))
     to))
 
+(defun %local-copy-file (from to)
+  "Copy the file FROM over TO (content only, as UIOP:COPY-FILE). ABCL uses
+Files.copy: its :IF-EXISTS :RENAME-AND-DELETE, which UIOP:COPY-FILE opens TO
+with, leaves TO.bak behind."
+  #+abcl
+  (handler-case
+      (java:jstatic "copy" "java.nio.file.Files"
+                    (%abcl-path (%native from)) (%abcl-path (%native to))
+                    (java:jnew-array-from-list
+                     "java.nio.file.CopyOption"
+                     (list (java:jfield "java.nio.file.StandardCopyOption" "REPLACE_EXISTING"))))
+    (java:java-exception ()
+      (error 'file-error :pathname to)))
+  #-abcl
+  (uiop:copy-file from to))
+
 (defmethod fs-copy ((fs local-filesystem) source target &key (replace t))
   (let ((from (fs-parse fs source))
         (to (fs-parse fs target)))
@@ -697,7 +838,7 @@ name, since TO already \"exists\" (it is FROM)."
         (%restart-create-parents fs to)))
     (if (fs-directory-p fs from)
         (%local-copy-tree fs from to)
-        (uiop:copy-file from to))
+        (%local-copy-file from to))
     to))
 
 ;;; Directory FS-COPY, as the memory backend: TO becomes a directory, entries
@@ -746,7 +887,7 @@ tree FROM would replace a real directory, or NIL."
                (%local-copy-tree fs (uiop:ensure-directory-pathname src) dst))
               (t
                (when (fs-symlink-p fs dst) (fs-unlink fs dst))
-               (uiop:copy-file src dst)))))))
+               (%local-copy-file src dst)))))))
 (defmethod fs-create-symlink ((fs local-filesystem) link target)
   ;; sb-posix:symlink is Unix-only (absent on Windows SBCL).
   #+(and sbcl unix)
@@ -760,13 +901,14 @@ tree FROM would replace a real directory, or NIL."
                           (namestring (fs-parse fs link)))
       (error 'path-error :filesystem fs :path link :message "symlink failed"))
     (fs-parse fs link))
-  #+(and ccl unix)
+  #+(or (and ccl unix) (and abcl unix))
   (progn
-    (unless (%ccl-symlink (%pathname-as-posix (fs-parse fs target))
-                          (%link-namestring fs link))
+    (unless (#+ccl %ccl-symlink #+abcl %abcl-symlink
+             (%pathname-as-posix (fs-parse fs target))
+             (%link-namestring fs link))
       (error 'path-error :filesystem fs :path link :message "symlink failed"))
     (fs-parse fs link))
-  #-(and (or sbcl ecl ccl) unix)
+  #-(and (or sbcl ecl ccl abcl) unix)
   (%unsupported fs 'fs-create-symlink link))
 
 (defmethod fs-read-symlink ((fs local-filesystem) pathname)
@@ -777,12 +919,13 @@ tree FROM would replace a real directory, or NIL."
     (if target
         (pathname target)
         (error 'path-error :filesystem fs :path pathname :message "readlink failed")))
-  #+(and ccl unix)
-  (let ((target (%ccl-readlink (%link-namestring fs pathname))))
+  #+(or (and ccl unix) (and abcl unix))
+  (let ((target (#+ccl %ccl-readlink #+abcl %abcl-readlink
+                 (%link-namestring fs pathname))))
     (if target
         (%parse-posix target)
         (error 'path-error :filesystem fs :path pathname :message "readlink failed")))
-  #-(and (or sbcl ecl ccl) unix)
+  #-(and (or sbcl ecl ccl abcl) unix)
   (%unsupported fs 'fs-read-symlink pathname))
 
 (defmethod fs-read-bytes ((fs local-filesystem) pathname)
@@ -888,10 +1031,10 @@ GetLongPathNameW, which opens every directory on the way: ~10x slower (#44)."
 (defun %local-raw-stat (pathname follow)
   "(values st_mode size mtime) of PATHNAME via stat(2) (lstat(2) when FOLLOW
 is NIL); GetFileAttributesExW on Windows SBCL (type bits only; NIL NIL for a
-reparse point when FOLLOW). SIZE and MTIME may be NIL (then the caller asks
-the portable way). On failure (values NIL reason): REASON is :LOOP for ELOOP,
-:MISSING for any other error, or NIL when the implementation has no binding
-(the caller asks the portable way)."
+reparse point when FOLLOW); unix:mode on ABCL. SIZE and MTIME may be NIL
+(then the caller asks the portable way). On failure (values NIL reason):
+REASON is :LOOP for ELOOP, :MISSING for any other error, or NIL when the
+implementation has no binding (the caller asks the portable way)."
   #+(and sbcl unix)
   (let ((st (handler-case (if follow
                               (sb-posix:stat (%native pathname))
@@ -913,9 +1056,9 @@ the portable way). On failure (values NIL reason): REASON is :LOOP for ELOOP,
     (cond ((>= mode 0) (values mode nil nil))
           ((= mode (- (%ecl-eloop))) (values nil :loop))
           (t (values nil :missing))))
-  #+(and ccl unix)
+  #+(or (and ccl unix) abcl)
   (multiple-value-bind (mode size mtime)
-      (handler-case (%ccl-stat (%native pathname) follow)
+      (handler-case (#+ccl %ccl-stat #+abcl %abcl-stat (%native pathname) follow)
         ;; No native namestring (a wild pathname): nothing there.
         (error () (values nil :missing)))
     (if mode (values mode size mtime) (values nil size)))
@@ -932,7 +1075,7 @@ the portable way). On failure (values NIL reason): REASON is :LOOP for ELOOP,
           ;; FILE_ATTRIBUTE_DIRECTORY. No permission bits (FS-STAT's mode stays NIL).
           ((logtest attributes #x10) (values #o040000 0 mtime))
           (t (values #o100000 size mtime))))
-  #-(or (and (or sbcl ecl ccl) unix) (and sbcl win32))
+  #-(or (and (or sbcl ecl ccl) unix) (and sbcl win32) abcl)
   (progn pathname follow nil))
 
 ;;; File identity: (device inode) on POSIX, (volume-serial file-index) on
@@ -1060,7 +1203,8 @@ of PATHNAME fails; T when it succeeds, NIL without a stat binding."
   #+(and sbcl unix) (sb-posix:chmod (%native pathname) mode)
   #+(and ecl unix) (%ecl-chmod (%native pathname) mode)
   #+(and ccl unix) (%ccl-chmod (%native pathname) mode)
-  #-(and (or sbcl ecl ccl) unix) (progn pathname mode nil))
+  #+(and abcl unix) (%abcl-chmod (%native pathname) mode)
+  #-(and (or sbcl ecl ccl abcl) unix) (progn pathname mode nil))
 
 (defun %local-umask (mask)
   "Set the process umask to MASK; the old one, or NIL without a binding."
@@ -1082,10 +1226,11 @@ created, before any byte is written.")
 (defun %local-create-temp (fs tmp mode)
   "A fresh octet output stream on TMP, created with
 open(O_CREAT|O_EXCL|O_WRONLY, MODE) so its permission bits are MODE minus the
-umask from the start (as os.open / mkstemp). Second value T when MODE was
-applied at create; NIL means this Lisp has no open(2) binding (Windows, or a
-Lisp other than SBCL / ECL / CCL): CL:OPEN with the process default, and the
-caller chmods afterwards."
+umask from the start (as os.open / mkstemp); on ABCL Files.createFile with
+those POSIX permissions, which the umask masks the same way. Second value T
+when MODE was applied at create; NIL means this Lisp has no such binding
+(Windows, or another Lisp): CL:OPEN with the process default, and the caller
+chmods afterwards."
   (declare (ignorable mode))
   (flet ((fail (what)
            (error 'path-error :filesystem fs :path tmp
@@ -1106,7 +1251,7 @@ caller chmods afterwards."
       (when (minusp fd) (fail (format nil "errno ~D" (- fd))))
       (return-from %local-create-temp
         (values (ext:make-stream-from-fd fd :output :element-type '(unsigned-byte 8)
-                                                    :buffering :full)
+                                         :buffering :full)
                 t)))
     #+(and ccl (not windows))
     (let ((fd (ccl::fd-open (%native tmp) +ccl-create-exclusive+ mode)))
@@ -1115,15 +1260,34 @@ caller chmods afterwards."
         (values (ccl::make-fd-stream fd :direction :output
                                         :element-type '(unsigned-byte 8) :auto-close t)
                 t)))
-    #-(or (and (or sbcl ecl) unix) (and ccl (not windows)))
+    #+(and abcl unix)
+    (let* ((rwx (coerce (loop for bit from 8 downto 0
+                              for ch across "rwxrwxrwx"
+                              collect (if (logbitp bit mode) ch #\-))
+                        'string))
+           (attribute (java:jstatic "asFileAttribute"
+                                    "java.nio.file.attribute.PosixFilePermissions"
+                                    (java:jstatic "fromString"
+                                                  "java.nio.file.attribute.PosixFilePermissions"
+                                                  rwx))))
+      (handler-case
+          (java:jstatic "createFile" "java.nio.file.Files" (%abcl-path (%native tmp))
+                        (java:jnew-array-from-list "java.nio.file.attribute.FileAttribute"
+                                                   (list attribute)))
+        (java:java-exception (e) (fail e)))
+      (return-from %local-create-temp
+        (values (open tmp :direction :output :element-type '(unsigned-byte 8)
+                          :if-exists :overwrite)
+                t)))
+    #-(or (and (or sbcl ecl abcl) unix) (and ccl (not windows)))
     (values (open tmp :direction :output :element-type '(unsigned-byte 8)
-                             :if-exists :error :if-does-not-exist :create)
+                      :if-exists :error :if-does-not-exist :create)
             nil)))
 
 (defun %local-rename (fs from to)
   "Rename FROM over TO, replacing TO: rename(2) on POSIX, MoveFileExW with
-MOVEFILE_REPLACE_EXISTING on Windows SBCL. Never CL:RENAME-FILE there,
-which merges pathname defaults into TO."
+MOVEFILE_REPLACE_EXISTING on Windows SBCL, Files.move ATOMIC_MOVE on ABCL.
+Never CL:RENAME-FILE there, which merges pathname defaults into TO."
   #+(and sbcl unix)
   (handler-case (sb-posix:rename (%native from) (%native to))
     (sb-posix:syscall-error (e)
@@ -1135,6 +1299,9 @@ which merges pathname defaults into TO."
   #+(and ccl unix)
   (unless (%ccl-rename (%native from) (%native to))
     (error 'path-error :filesystem fs :path to :message "rename(2) failed"))
+  #+abcl
+  (unless (%abcl-rename (%native from) (%native to))
+    (error 'path-error :filesystem fs :path to :message "Files.move failed"))
   ;; Windows SBCL: SB-UNIX:UNIX-RENAME is MoveFileExW with
   ;; MOVEFILE_REPLACE_EXISTING (a same-volume replace, which is what an
   ;; atomic write needs) on the native names.
@@ -1145,7 +1312,7 @@ which merges pathname defaults into TO."
     (unless ok
       (error 'path-error :filesystem fs :path to
                          :message (format nil "MoveFileEx failed: ~A" (sb-int:strerror err)))))
-  #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)))
+  #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
   ;; CL:RENAME-FILE merges FROM into a typeless TO (".gitignore" would become
   ;; ".gitignore.tmp"); an :UNSPECIFIC type stops that.
   (progn fs (uiop:rename-file-overwriting-target
@@ -1286,9 +1453,9 @@ included), so atomic writes go through links."
   (let ((pn (fs-parse fs pathname)))
     (unless (fs-exists-p fs pn)
       (error 'path-not-found :filesystem fs :path pn :message "path does not exist"))
-    #+(and (or sbcl ecl ccl) unix)
+    #+(and (or sbcl ecl ccl abcl) unix)
     (progn (%local-chmod pn (logand mode #o7777)) t)
-    #-(and (or sbcl ecl ccl) unix)
+    #-(and (or sbcl ecl ccl abcl) unix)
     nil))
 
 (defmethod fs-stat ((fs local-filesystem) pathname &key (follow-symlinks t))
