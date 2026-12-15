@@ -31,9 +31,9 @@
 ;;; --- environment ---------------------------------------------------------------
 
 (defun %unix-modes-p ()
-  "True when the local backend has permission bits (SBCL / ECL / CCL on unix)."
-  #+(and unix (or sbcl ecl ccl)) t
-  #-(and unix (or sbcl ecl ccl)) nil)
+  "True when the local backend has permission bits (SBCL / ECL / CCL / ABCL on unix)."
+  #+(and unix (or sbcl ecl ccl abcl)) t
+  #-(and unix (or sbcl ecl ccl abcl)) nil)
 
 (defun %local-mtimes-p ()
   "True when the local backend can set mtimes (FS-SET-MTIME on SBCL unix)."

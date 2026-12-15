@@ -107,36 +107,58 @@ CONTINUE (decode as UTF8-DECODE does)."
     (error "bounding indices ~D, ~S are invalid for a string of length ~D"
            start end (length string))))
 
+(defun %utf8-code-at (string i end)
+  "Code point at STRING[I] and the index after it. Where characters are
+UTF-16 code units (ABCL: CHAR-CODE-LIMIT #x10000), a high surrogate followed
+by a low one is one code point. Any other surrogate is U+FFFD."
+  (let ((c (char-code (char string i))))
+    (cond ((not (<= #xD800 c #xDFFF)) (values c (1+ i)))
+          ((and (<= char-code-limit #x10000)
+                (<= c #xDBFF)
+                (< (1+ i) end)
+                (<= #xDC00 (char-code (char string (1+ i))) #xDFFF))
+           (values (+ #x10000
+                      (ash (- c #xD800) 10)
+                      (- (char-code (char string (1+ i))) #xDC00))
+                   (+ i 2)))
+          (t (values #xFFFD (1+ i))))))
+
 (defun utf8-length (string &key (start 0) end)
   "Number of octets UTF8-ENCODE makes from STRING[START, END)."
   (%check-string-range string start end)
-  (loop for i from start below (or end (length string))
-        sum (%utf8-char-length (char-code (char string i)))))
+  (let ((end (or end (length string))))
+    (loop with i = start
+          while (< i end)
+          sum (multiple-value-bind (c next) (%utf8-code-at string i end)
+                (setf i next)
+                (%utf8-char-length c)))))
 
 (defun utf8-encode (string &key (start 0) end)
   "UTF-8 octets of STRING[START, END) as a (SIMPLE-ARRAY (UNSIGNED-BYTE 8) (*)).
 A lone surrogate code point (possible in some implementations' strings) is
-encoded as U+FFFD, so the result is always well-formed UTF-8."
+encoded as U+FFFD, so the result is always well-formed UTF-8. Where strings
+are UTF-16 (ABCL), a surrogate pair is one 4-octet sequence."
   (%check-string-range string start end)
   (let* ((end (or end (length string)))
          (out (make-array (utf8-length string :start start :end end)
                           :element-type '(unsigned-byte 8)))
-         (j 0))
+         (j 0)
+         (i start))
     (flet ((put (b) (setf (aref out j) b) (incf j)))
-      (loop for i from start below end
-            for c = (let ((c (char-code (char string i))))
-                      (if (<= #xD800 c #xDFFF) #xFFFD c))
-            do (case (%utf8-char-length c)
-                 (1 (put c))
-                 (2 (put (logior #xC0 (ash c -6)))
+      (loop while (< i end)
+            do (multiple-value-bind (c next) (%utf8-code-at string i end)
+                 (setf i next)
+                 (case (%utf8-char-length c)
+                   (1 (put c))
+                   (2 (put (logior #xC0 (ash c -6)))
                     (put (logior #x80 (logand c #x3F))))
-                 (3 (put (logior #xE0 (ash c -12)))
+                   (3 (put (logior #xE0 (ash c -12)))
                     (put (logior #x80 (logand (ash c -6) #x3F)))
                     (put (logior #x80 (logand c #x3F))))
-                 (t (put (logior #xF0 (ash c -18)))
-                    (put (logior #x80 (logand (ash c -12) #x3F)))
-                    (put (logior #x80 (logand (ash c -6) #x3F)))
-                    (put (logior #x80 (logand c #x3F)))))))
+                   (t (put (logior #xF0 (ash c -18)))
+                      (put (logior #x80 (logand (ash c -12) #x3F)))
+                      (put (logior #x80 (logand (ash c -6) #x3F)))
+                      (put (logior #x80 (logand c #x3F))))))))
     out))
 
 ;;; Internal names used before 0.6.0 (kept for callers that reached in).

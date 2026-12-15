@@ -73,17 +73,17 @@ final LF does not start an extra empty line."
 ;;; Octet input stream over a vector, on the implementation's own Gray
 ;;; streams (FS-OPEN for memory, zip and any backend without a native stream).
 
-#+(or sbcl ecl ccl)
+#+(or sbcl ecl ccl abcl)
 (progn
   (defclass %octet-input-stream (#+sbcl sb-gray:fundamental-binary-input-stream
                                  #+ecl gray:fundamental-binary-input-stream
-                                 #+ccl ccl:fundamental-binary-input-stream)
+                                 #+ccl ccl:fundamental-binary-input-stream
+                                 #+abcl gray-streams:fundamental-binary-input-stream)
     ((octets :initarg :octets :reader %octet-input-stream-octets)
      (pos :initform 0 :accessor %octet-input-stream-pos))
     (:documentation "Binary input stream reading the octet vector OCTETS."))
 
-  (defmethod #+sbcl sb-gray:stream-read-byte #+ecl gray:stream-read-byte
-    #+ccl ccl:stream-read-byte
+  (defmethod #+sbcl sb-gray:stream-read-byte #+ecl gray:stream-read-byte #+ccl ccl:stream-read-byte #+abcl gray-streams:stream-read-byte
     ((s %octet-input-stream))
     (let ((octets (%octet-input-stream-octets s))
           (pos (%octet-input-stream-pos s)))
@@ -104,7 +104,7 @@ after the last one written."
       (+ start n)))
 
   #-ccl
-  (defmethod #+sbcl sb-gray:stream-read-sequence #+ecl gray:stream-read-sequence
+  (defmethod #+sbcl sb-gray:stream-read-sequence #+ecl gray:stream-read-sequence #+abcl gray-streams:stream-read-sequence
     ((s %octet-input-stream) sequence &optional (start 0) end)
     (%octet-input-stream-fill s sequence start end))
 
@@ -113,17 +113,15 @@ after the last one written."
   (defmethod ccl:stream-read-vector ((s %octet-input-stream) vector start end)
     (%octet-input-stream-fill s vector start end))
 
-  (defmethod #+(or sbcl ccl) stream-element-type #+ecl gray:stream-element-type
+  (defmethod #+(or sbcl ccl abcl) stream-element-type #+ecl gray:stream-element-type
     ((s %octet-input-stream))
     '(unsigned-byte 8)))
 
 (defun %make-octet-input-stream (fs pathname octets)
-  #+(or sbcl ecl ccl)
-  (progn fs pathname
-    (make-instance '%octet-input-stream :octets octets))
-  #-(or sbcl ecl ccl)
-  (progn octets
-    (%unsupported fs "FS-OPEN of octets (needs Gray streams)" pathname)))
+  #+(or sbcl ecl ccl abcl)
+  (progn fs pathname (make-instance '%octet-input-stream :octets octets))
+  #-(or sbcl ecl ccl abcl)
+  (progn octets (%unsupported fs "FS-OPEN of octets (needs Gray streams)" pathname)))
 
 (defun %octets-input-stream (fs pathname octets kind)
   "Input stream of KIND (:OCTETS or :CHARACTERS, UTF-8) over OCTETS."

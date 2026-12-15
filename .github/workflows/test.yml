@@ -27,3 +27,12 @@ jobs:
     with:
       lisp: ccl-bin
       timeout-minutes: 60
+
+  test-abcl:
+    uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
+    permissions:
+      contents: read
+      packages: read
+    with:
+      lisp: abcl-bin
+      timeout-minutes: 60

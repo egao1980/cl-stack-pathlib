@@ -5,8 +5,15 @@
 ;;; UTF8-DECODE-STRICT (UTF8-DECODING-ERROR with USE-VALUE / CONTINUE).
 
 (defun ustr (&rest codes)
-  "String of the code points CODES."
-  (map 'string #'code-char codes))
+  "String of the code points CODES. Where strings are UTF-16 (ABCL), a code
+point past U+FFFF is its surrogate pair."
+  (coerce (loop for c in codes
+                if (< c char-code-limit)
+                  collect (code-char c)
+                else
+                  collect (code-char (+ #xD800 (ash (- c #x10000) -10)))
+                  and collect (code-char (+ #xDC00 (logand (- c #x10000) #x3FF))))
+          'string))
 
 (defun ovec (&rest bytes)
   (coerce bytes '(simple-array (unsigned-byte 8) (*))))
