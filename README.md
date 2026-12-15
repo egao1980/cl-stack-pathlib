@@ -144,7 +144,7 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
-**0.14.9:** `relative-to` compares names with case on every Lisp (#77): on CCL `(relative-to "/a/Docs/x" "/a/docs")` gave `x`; it now signals `not-relative-error`.
+**0.14.9:** `relative-to` compares names with case on every Lisp (#77): on CCL `(relative-to "/a/Docs/x" "/a/docs")` gave `x`; it now signals `not-relative-error`. On ABCL `..` stays in the result (`b/../c/x` was `b/c/x`).
 
 **0.14.8:** the test suite passes on ABCL (#67), which CI now runs. The local backend uses java.nio.file on ABCL: symlinks (create, read, `symlink-p`, dangling ones listed), `stat` modes and mtimes, `chmod`, rename, `executable-p` / `readable-p`, and atomic writes create the temp file with its mode (`Files.createFile`). `unlink` removes a dangling link, and `copy` leaves no `.bak` (ABCL's `:rename-and-delete` keeps one). `utf8-encode` / `utf8-length` read a surrogate pair as one code point where strings are UTF-16 (ABCL). `open-path` of octets on memory and zip works there too. A JVM cannot set the umask, so the umask table test skips on ABCL.
 

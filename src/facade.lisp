@@ -249,20 +249,24 @@ segments of the path, or the whole path when PATTERN is absolute."
   (as-posix designator))
 
 (defun relative-to (designator base)
-  ;; %DIRECTORY-UNDER-P first: CCL's ENOUGH-NAMESTRING folds case (#77).
-  ;; ENOUGH-PATHNAME then builds the rest, keeping `..'.
+  ;; Names compared with EQUAL and the rest rebuilt by hand: CCL's
+  ;; ENOUGH-NAMESTRING folds case (#77), ABCL's drops `..'.
   (let* ((p (ensure-path designator))
          (b (ensure-path base :filesystem (path-filesystem p)))
          (abs (fs-absolute (path-filesystem p) (path-pathname p)))
          (dir (uiop:ensure-directory-pathname
-               (fs-absolute (path-filesystem b) (path-pathname b))))
-         (rel (and (%directory-under-p abs dir)
-                   (uiop:enough-pathname abs dir))))
-    (unless (and rel (uiop:relative-pathname-p rel))
+               (fs-absolute (path-filesystem b) (path-pathname b)))))
+    (unless (%directory-under-p abs dir)
       (error 'not-relative-error
              :path p :filesystem (path-filesystem p)
              :message (format nil "~A is not relative to ~A" p b)))
-    (%wrap (path-filesystem p) rel)))
+    (%wrap (path-filesystem p)
+           (%make-posix-pathname
+            nil nil
+            (mapcar (lambda (c) (if (member c '(:up :back)) ".." c))
+                    (nthcdr (length (pathname-directory dir))
+                            (pathname-directory abs)))
+            (pathname-name abs) (pathname-type abs)))))
 
 (defun relative-to-p (designator base)
   (handler-case (progn (relative-to designator base) t)
