@@ -696,9 +696,9 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
           do (push (car (last (pathname-directory dir))) down))))
 
 (defun %directory-under-p (sub base)
-  "The directory pathname SUB is BASE or inside it, compared name by name
-with EQUAL. Not UIOP:SUBPATHP: CCL's ENOUGH-NAMESTRING ignores case, so
-docs/ would be \"under\" Docs/ on a case-sensitive volume."
+  "The directory of pathname SUB is BASE's or inside it, compared name by
+name with EQUAL. Not UIOP:SUBPATHP: CCL's ENOUGH-NAMESTRING ignores case,
+so docs/ would be \"under\" Docs/ on a case-sensitive volume."
   (let ((s (pathname-directory sub))
         (b (pathname-directory base)))
     (and (equal (pathname-device sub) (pathname-device base))

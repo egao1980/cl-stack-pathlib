@@ -249,14 +249,18 @@ segments of the path, or the whole path when PATTERN is absolute."
   (as-posix designator))
 
 (defun relative-to (designator base)
+  ;; %DIRECTORY-UNDER-P first: CCL's ENOUGH-NAMESTRING folds case (#77).
+  ;; ENOUGH-PATHNAME then builds the rest, keeping `..'.
   (let* ((p (ensure-path designator))
          (b (ensure-path base :filesystem (path-filesystem p)))
-         (rel (uiop:enough-pathname
-               (fs-absolute (path-filesystem p) (path-pathname p))
-               (uiop:ensure-directory-pathname
-                (fs-absolute (path-filesystem b) (path-pathname b))))))
-    (unless (uiop:relative-pathname-p rel)
-      (error 'not-relative-error :path p :filesystem (path-filesystem p)
+         (abs (fs-absolute (path-filesystem p) (path-pathname p)))
+         (dir (uiop:ensure-directory-pathname
+               (fs-absolute (path-filesystem b) (path-pathname b))))
+         (rel (and (%directory-under-p abs dir)
+                   (uiop:enough-pathname abs dir))))
+    (unless (and rel (uiop:relative-pathname-p rel))
+      (error 'not-relative-error
+             :path p :filesystem (path-filesystem p)
              :message (format nil "~A is not relative to ~A" p b)))
     (%wrap (path-filesystem p) rel)))
 

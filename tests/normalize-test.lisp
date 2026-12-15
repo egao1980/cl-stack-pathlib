@@ -46,6 +46,15 @@
   (ok (signals (relative-to "/a/b" "/a/b/c") 'not-relative-error))
   (ok (signals (relative-to "/a/b" "a") 'not-relative-error)))
 
+(deftest relative-to-is-case-sensitive
+  ;; #77: CCL's ENOUGH-NAMESTRING folds case.
+  (ok (signals (relative-to "/a/Docs/x" "/a/docs") 'not-relative-error))
+  (ok (signals (relative-to "/a/docs/x" "/a/Docs") 'not-relative-error))
+  (ng (relative-to-p "/a/Docs/x" "/a/docs"))
+  (ok (posix= (relative-to "/a/Docs/x" "/a/Docs") "x"))
+  ;; .. stays in the result.
+  (ok (posix= (relative-to "/a/b/../c/x" "/a") "b/../c/x")))
+
 (deftest expanduser-memory-home
   (with-memory-fs ()
     (ok (posix= (expanduser "~/docs/x") "/home/docs/x"))
