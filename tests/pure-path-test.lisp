@@ -53,7 +53,13 @@
     (ok (string= (suffix p) ""))
     (ok (null (suffixes p))))
   (let ((p (path "/dir/.gitignore")))
-    (ok (string= (name p) ".gitignore"))))
+    (ok (string= (name p) ".gitignore"))
+    (ok (string= (suffix p) ""))
+    (ok (null (suffixes p))))
+  (let ((p (path "/dir/.env.local")))
+    (ok (string= (suffix p) ".local"))
+    (ok (equal (suffixes p) '(".local"))))
+  (ok (equal (suffixes "/dir/.cache.tar.gz") '(".tar" ".gz"))))
 
 (deftest with-name-stem-suffix
   (let ((p (path "/a/b/c.txt")))
