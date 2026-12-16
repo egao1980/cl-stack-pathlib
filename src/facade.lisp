@@ -419,7 +419,7 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
 (defun %default-pathext ()
   "PATHEXT entries on Windows (default .COM;.EXE;.BAT;.CMD), NIL elsewhere."
   (when (uiop:os-windows-p)
-    (remove "" (uiop:split-string (or (uiop:getenv "PATHEXT") ".COM;.EXE;.BAT;.CMD")
+    (remove "" (uiop:split-string (or (process-protocol:environment-variable "PATHEXT") ".COM;.EXE;.BAT;.CMD")
                                   :separator '(#\;))
             :test #'string=)))
 
@@ -446,7 +446,7 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
   (let* ((sep (if (uiop:os-windows-p) #\; #\:))
          (dirs (cond
                  ((null path)
-                  (uiop:split-string (or (uiop:getenv "PATH") "") :separator (list sep)))
+                  (uiop:split-string (or (process-protocol:environment-variable "PATH") "") :separator (list sep)))
                  ((stringp path)
                   (uiop:split-string path :separator (list sep)))
                  ((listp path) path)
