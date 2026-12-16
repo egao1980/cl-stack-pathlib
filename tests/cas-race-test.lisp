@@ -66,10 +66,10 @@
          (setf (fs-barrier fs) (stack-atomic:make-atomic-integer))
          (let* ((threads (loop for text in '("a" "b")
                                collect (let ((text text))
-                                         (bt2:make-thread
+                                         (stack-concurrency:make-thread
                                           (lambda () (cons text (cas-write-outcome fs pn text h0)))
                                           :name "cas-race"))))
-                (results (mapcar #'bt2:join-thread threads))
+                (results (mapcar #'stack-concurrency:join-thread threads))
                 (winners (remove :mismatch results :key #'cdr)))
            (setf (fs-barrier fs) nil)
            (ok (= 1 (length winners)) (format nil "round ~D: exactly one write: ~S" round results))
@@ -90,10 +90,10 @@
      (let ((done (stack-atomic:make-atomic-flag)))
        (handler-bind ((content-hash-mismatch
                         (lambda (c)
-                          (bt2:make-thread (lambda ()
-                                             (fs-write-atomic fs pn (octets "other"))
-                                             (stack-atomic:atomic-flag-test-and-set done))
-                                           :name "cas-other")
+                          (stack-concurrency:make-thread (lambda ()
+                                                           (fs-write-atomic fs pn (octets "other"))
+                                                           (stack-atomic:atomic-flag-test-and-set done))
+                                                         :name "cas-other")
                           (loop repeat 2000
                                 until (stack-atomic:atomic-flag-value done)
                                 do (sleep 0.001))

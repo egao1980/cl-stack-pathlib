@@ -32,6 +32,13 @@ point past U+FFFF is its surrogate pair."
     (ok (string= s (utf8-decode-strict (utf8-encode s))) "round trip")
     (ok (string= s (utf8-decode (utf8-encode s))))))
 
+(deftest utf8-lone-surrogate-in-slice
+  (let ((high (ignore-errors (code-char #xD800))))
+    (when high
+      (let ((s (coerce (list #\A high #\B) 'string)))
+        (ok (equalp (utf8-encode s :start 1 :end 2) (ovec #xEF #xBF #xBD)))
+        (ok (= (utf8-length s) (length (utf8-encode s))))))))
+
 (deftest utf8-decode-ranges
   (let ((v (ovec #x61 #xC3 #xA9 #x62)))
     (ok (string= (ustr #xE9 #x62) (utf8-decode-strict v :start 1)))
