@@ -61,6 +61,17 @@
     (ok (equal (suffixes p) '(".local"))))
   (ok (equal (suffixes "/dir/.cache.tar.gz") '(".tar" ".gz"))))
 
+(deftest leading-dots-belong-to-the-stem
+  (let ((p (path "/dir/..config")))
+    (ok (string= (stem p) "..config"))
+    (ok (string= (suffix p) ""))
+    (ok (null (suffixes p)))
+    (ok (posix= (drop-extension p) "/dir/..config")))
+  (let ((p (path "/dir/..config.json")))
+    (ok (string= (stem p) "..config"))
+    (ok (string= (suffix p) ".json"))
+    (ok (equal (suffixes p) '(".json")))))
+
 (deftest with-name-stem-suffix
   (let ((p (path "/a/b/c.txt")))
     (ok (posix= (with-name p "d.md") "/a/b/d.md"))

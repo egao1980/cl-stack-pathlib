@@ -127,11 +127,10 @@ Stops when PARENT is a fixed point (root), so broken backends cannot loop."
     (if (plusp (length ext)) (concatenate 'string "." ext) "")))
 
 (defun suffixes (designator)
-  (let* ((n (or (name designator) ""))
-         (parts (uiop:split-string n :separator ".")))
-    (if (<= (length parts) 1)
-        '()
-        (mapcar (lambda (s) (concatenate 'string "." s)) (rest parts)))))
+  "Return the suffixes of the final name, ignoring leading dots."
+  (let ((n (string-left-trim "." (or (name designator) ""))))
+    (mapcar (lambda (s) (concatenate 'string "." s))
+            (rest (uiop:split-string n :separator ".")))))
 
 (defun with-extension (designator new-ext)
   (let* ((ext (string new-ext))

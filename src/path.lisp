@@ -159,7 +159,8 @@ RFC 8089 drive: `/C:/Users/foo` and `C:/Users/foo` → device C."
             parts (rest parts)
             abs t))
     (let* ((file (unless trailing-dir (car (last parts))))
-           (dirs (if trailing-dir parts (butlast parts))))
+           (dirs (if trailing-dir parts (butlast parts)))
+           (dot (and file (position #\. file :from-end t))))
       (dolist (p dirs)
         (cond ((string= p ".") nil)
               ((string= p "..") (push ".." dir-comps))
@@ -167,10 +168,9 @@ RFC 8089 drive: `/C:/Users/foo` and `C:/Users/foo` → device C."
       (when file
         (cond ((string= file ".") nil)
               ((string= file "..") (push ".." dir-comps))
-              ((and (find #\. file) (plusp (position #\. file :from-end t)))
-               (let ((dot (position #\. file :from-end t)))
-                 (setf name (subseq file 0 dot)
-                       type (subseq file (1+ dot)))))
+              ((and dot (find-if-not (lambda (c) (char= c #\.)) file :end dot))
+               (setf name (subseq file 0 dot)
+                     type (subseq file (1+ dot))))
               (t (setf name file))))
       (setf dir-comps (nreverse dir-comps))
       ;; ECL and CCL reject (:ABSOLUTE :UP …); `/..` is `/` on POSIX, so drop them.
