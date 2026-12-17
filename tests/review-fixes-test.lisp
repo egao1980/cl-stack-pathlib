@@ -195,8 +195,10 @@
     (unless (uiop:os-windows-p)
       (create-symlink (join root "taken-link.tmp") "elsewhere"))
     (let ((fs (make-instance 'replaying-local-filesystem
-                             :names (list (path-pathname (join root "taken.tmp"))
-                                          (path-pathname (join root "taken-link.tmp"))))))
+                             :names (append (list (path-pathname (join root "taken.tmp")))
+                                            ;; No link on Windows: the name is free there.
+                                            (unless (uiop:os-windows-p)
+                                              (list (path-pathname (join root "taken-link.tmp"))))))))
       (let ((f (make-temp-file :directory root :filesystem fs)))
         (ng (member (name f) '("taken.tmp" "taken-link.tmp") :test #'string=))
         (ok (string= "" (read-text f))))
