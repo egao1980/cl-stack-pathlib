@@ -222,12 +222,12 @@ and a % without two hex digits is kept literally."
               (pathname designator)
               (string (%parse-posix designator))
               (path (path-pathname designator)))))
-    (if directory (uiop:ensure-directory-pathname pn) pn)))
+    (if directory (%ensure-directory-pathname pn) pn)))
 
 (defmethod fs-join ((fs zip-filesystem) base relative)
   (uiop:merge-pathnames*
    (fs-parse fs relative)
-   (uiop:ensure-directory-pathname (fs-parse fs base))))
+   (%ensure-directory-pathname (fs-parse fs base))))
 
 (defmethod fs-parent ((fs zip-filesystem) pathname)
   (%logical-parent (fs-parse fs pathname)))

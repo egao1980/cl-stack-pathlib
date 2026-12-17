@@ -15,12 +15,16 @@
 (define-condition path-error (error)
   ((path :initarg :path :reader path-error-path :initform nil)
    (filesystem :initarg :filesystem :reader path-error-filesystem :initform nil)
-   (message :initarg :message :reader path-error-message :initform nil))
+   (message :initarg :message :reader path-error-message :initform nil)
+   (cause :initarg :cause :reader path-error-cause :initform nil
+          :documentation "The condition the OS call signalled (a FILE-ERROR, say a
+permission error), or NIL."))
   (:report (lambda (c s)
-             (format s "~@[~A~%~]path=~S fs=~S"
+             (format s "~@[~A~%~]path=~S fs=~S~@[~%cause: ~A~]"
                      (path-error-message c)
                      (path-error-path c)
-                     (path-error-filesystem c)))))
+                     (path-error-filesystem c)
+                     (path-error-cause c)))))
 
 (define-condition path-not-found (path-error) ())
 (define-condition symlink-loop (path-error) ()
@@ -103,7 +107,9 @@ or link. Callers check before any change (#54)."
     parent))
 
 (defun %restart-create-parents (fs path)
-  "Signal MISSING-PARENT; CREATE-PARENTS makes parents then RETRY."
+  "Signal MISSING-PARENT; CREATE-PARENTS makes parents then RETRY. When the
+parent is still no directory after that, PATH-ERROR instead of a retry, so
+WITH-AUTO-CREATE-PARENTS cannot loop."
   (restart-case
       (error 'missing-parent
              :filesystem fs :path path
@@ -111,7 +117,10 @@ or link. Callers check before any change (#54)."
     (create-parents ()
       :report (lambda (s)
                 (%report-path s "Create missing parent directories for ~A and retry" path))
-      (%ensure-parent-dirs fs path)
+      (let ((parent (%ensure-parent-dirs fs path)))
+        (unless (or (null parent) (fs-directory-p fs parent))
+          (error 'path-error :filesystem fs :path path
+                             :message "parent directory could not be created")))
       (%invoke-retry))))
 
 (defun %restart-path-not-found (fs path &key message

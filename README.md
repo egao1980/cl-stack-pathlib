@@ -144,6 +144,16 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.15.0** (2026-12-17 review fixes):
+
+- New: `(local-filesystem)` returns the shared local filesystem (the one `file://` and the default `*filesystem*` use; `path-equal` compares filesystems by identity). `path-error-cause` is the OS condition behind a `path-error`, or NIL. A `memory-filesystem` subclass made with `make-instance` has its root (#91).
+- `rename-path` / `move-path` to a name with no extension keep that name: `a.txt` -> `b` gave `b.txt` (#85).
+- `restore-snapshot` refuses a manifest path with an empty, `.` or `..` segment, a backslash or NUL, and a path under a symlink entry; it never writes or removes through a link in the tree (`snapshot-error`) (#86).
+- `rmtree` removes dangling links and link cycles (it failed with "Directory not empty") (#87).
+- Names and link targets with `*`, `?` or `[` reach the OS as written: `mkdir`, `create-symlink`, `read-symlink`, `executable-p`, directory paths, tree copies (#88).
+- A file that is there but cannot be deleted, read or written signals `path-error` with `path-error-cause`, not `path-not-found` / `missing-parent`; `unlink :missing-ok t` no longer hides it, and `with-auto-create-parents` no longer loops (#89).
+- `make-temp-file` / `make-temp-directory` create exclusively, mode 0600 / 0700 (mkstemp / mkdtemp), and never return a path that was already there (#90).
+
 **0.14.10** fixes dotfile suffixes (#80). Leading dots belong to the stem. `(suffixes ".gitignore")` returns `NIL`, `(suffixes ".env.local")` returns `(".local")`, and `(suffixes ".cache.tar.gz")` returns `(".tar" ".gz")`.
 
 **0.14.9:** `relative-to` compares names with case on every Lisp (#77): on CCL `(relative-to "/a/Docs/x" "/a/docs")` gave `x`; it now signals `not-relative-error`. On ABCL `..` stays in the result (`b/../c/x` was `b/c/x`).

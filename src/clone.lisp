@@ -195,8 +195,8 @@ walk would."
 (defun %nearest-existing-directory (fs dir)
   "DIR (a directory pathname) when it is an existing directory, else its
 nearest existing ancestor (the root at the latest)."
-  (loop for d = (uiop:ensure-directory-pathname dir) then up
-        for up = (uiop:ensure-directory-pathname (fs-parent fs d))
+  (loop for d = (%ensure-directory-pathname dir) then up
+        for up = (%ensure-directory-pathname (fs-parent fs d))
         until (or (fs-directory-p fs d) (%pathname-root-p d) (equal up d))
         finally (return d)))
 
@@ -291,7 +291,7 @@ Symlinks are removed, never followed."
                (let ((pn (fs-join fs d name)))
                  (cond ((fs-symlink-p fs pn) (fs-unlink fs pn))
                        ((fs-directory-p fs pn)
-                        (let ((sub (uiop:ensure-directory-pathname pn)))
+                        (let ((sub (%ensure-directory-pathname pn)))
                           (clear sub)
                           (fs-rmdir fs sub)))
                        (t (fs-unlink fs pn :missing-ok t)))))))
@@ -308,7 +308,7 @@ Symlinks are removed, never followed."
   "The highest missing directory between the missing directory DIR and its
 nearest existing ancestor: what removing restores \"absent\"."
   (loop with top = dir
-        for up = (uiop:ensure-directory-pathname (fs-parent fs top))
+        for up = (%ensure-directory-pathname (fs-parent fs top))
         until (or (fs-directory-p fs up) (%pathname-root-p top) (equal up top))
         do (setf top up)
         finally (return top)))
@@ -316,7 +316,7 @@ nearest existing ancestor: what removing restores \"absent\"."
 (defun %remove-partial (fs pathname)
   "Remove whatever PATHNAME names now (a file, a symlink, a tree), if anything."
   (cond ((fs-symlink-p fs pathname) (fs-unlink fs pathname))
-        ((fs-directory-p fs pathname) (%delete-tree fs (uiop:ensure-directory-pathname pathname)))
+        ((fs-directory-p fs pathname) (%delete-tree fs (%ensure-directory-pathname pathname)))
         (t (fs-unlink fs pathname :missing-ok t))))
 
 (defmacro %without-masking (&body body)
@@ -413,7 +413,7 @@ with M: the tree hook first, else the walk. → the CLONE-REPORT."
                   (to (fs-join fs destination (%node-path node))))
               (ecase (%node-kind node)
                 (:directory
-                 (fs-mkdir fs (uiop:ensure-directory-pathname to) :parents t :exist-ok t))
+                 (fs-mkdir fs (%ensure-directory-pathname to) :parents t :exist-ok t))
                 (:symlink
                  (fs-create-symlink fs to (%pathname-as-posix (fs-read-symlink fs from))))
                 (:file
