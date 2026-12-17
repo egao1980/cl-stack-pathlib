@@ -107,8 +107,8 @@
         (ok (string= "plain.sh" (as-posix (read-symlink (join root "l[2]")))))
         (when (eq kind :local)
           (ok (executable-p (join root "x[1].sh"))))
-        ;; ECL and CCL read * and ? in a directory name as wildcards: cl-stack-pathlib#93.
-        #-(or ecl ccl)
+        ;; ECL, CCL and ABCL read * and ? in a directory name as wildcards: cl-stack-pathlib#93.
+        #-(or ecl ccl abcl)
         (progn
           (mkdir (join root "q?*") :parents nil)
           (ok (directory-p (join root "q?*")))

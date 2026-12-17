@@ -985,10 +985,13 @@ tree FROM would replace a real directory, or NIL."
     (handler-case
         (with-open-file (s pn :direction :input
                            :element-type '(unsigned-byte 8) :if-does-not-exist :error)
-          (let* ((len (file-length s))
-                 (buf (make-array len :element-type '(unsigned-byte 8))))
-            (read-sequence buf s)
-            buf))
+          (progn
+            ;; ABCL answers an unreadable file with a NIL stream, not a FILE-ERROR.
+            (unless s (error 'file-error :pathname pn))
+            (let* ((len (file-length s))
+                   (buf (make-array len :element-type '(unsigned-byte 8))))
+              (read-sequence buf s)
+              buf)))
       (file-error (e)
         (return-from fs-read-bytes
           (if (fs-exists-p fs pn)
