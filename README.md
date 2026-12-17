@@ -144,6 +144,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.15.1:** a CL pathname and a string name the same path (#95). A pathname's device `NIL` and a parsed string's `:UNSPECIFIC` meant "not relative": `(relative-to-p "/a/b/c" #p"/a/b/")` was `NIL`, so was `(relative-to-p (under root "c") root)` for a pathname `root`. `relative-to`, `relative-to-p` and `same-p` now give the same answer for any mix of string, pathname and path arguments, and `path-pathname` of a path made from a pathname is `EQUAL` to the one made from the string (its device is `:UNSPECIFIC`, `NIL` on ECL).
+
 **0.15.0** (2026-12-17 review fixes):
 
 - New: `(local-filesystem)` returns the shared local filesystem (the one `file://` and the default `*filesystem*` use; `path-equal` compares filesystems by identity). `path-error-cause` is the OS condition behind a `path-error`, or NIL. A `memory-filesystem` subclass made with `make-instance` has its root (#91).

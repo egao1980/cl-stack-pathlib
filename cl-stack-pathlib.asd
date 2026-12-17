@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.15.0"
+  :version "0.15.1"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -58,6 +58,7 @@
                (:file "pure-path-test")
                (:file "boost-path-test")
                (:file "normalize-test")
+               (:file "designator-device-test")
                (:file "fs-ops-test")
                (:file "restarts-test")
                (:file "uri-zip-test")

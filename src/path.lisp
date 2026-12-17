@@ -9,11 +9,35 @@
 
 (defun path-p (x) (typep x 'path))
 
+(defun %canonical-device (device)
+  "DEVICE with \"no device\" spelled one way: a CL pathname has NIL, a
+parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
+:UNSPECIFIC). Unequal spellings made EQUAL and RELATIVE-TO fail (#95)."
+  (if (member device '(nil :unspecific))
+      #-ecl :unspecific #+ecl nil
+      device))
+
+(defun %canonical-pathname (pathname)
+  "PATHNAME with its device in canonical form (%CANONICAL-DEVICE)."
+  (let ((device (pathname-device pathname)))
+    (cond ((eq device (%canonical-device device)) pathname)
+          #+ccl
+          ((consp (pathname-directory pathname))
+           ;; CCL's MAKE-PATHNAME folds `b/..' (see %MAKE-POSIX-PATHNAME).
+           (make-pathname :name (pathname-name pathname)
+                          :type (pathname-type pathname)
+                          :version (pathname-version pathname)
+                          :defaults (%ccl-directory-pathname
+                                     (%canonical-device device)
+                                     (pathname-directory pathname))))
+          (t (make-pathname :device (%canonical-device device) :defaults pathname)))))
+
 (defun make-path (pathname &key (filesystem *filesystem*))
   (check-type filesystem filesystem)
   (make-instance 'path
                  :filesystem filesystem
-                 :pathname (uiop:ensure-pathname pathname :want-pathname t)))
+                 :pathname (%canonical-pathname
+                            (uiop:ensure-pathname pathname :want-pathname t))))
 
 (defmethod print-object ((p path) stream)
   (let ((s (ignore-errors (uiop:unix-namestring (path-pathname p)))))
