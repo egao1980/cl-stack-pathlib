@@ -18,19 +18,26 @@ parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
       device))
 
 (defun %canonical-pathname (pathname)
-  "PATHNAME with its device in canonical form (%CANONICAL-DEVICE)."
-  (let ((device (pathname-device pathname)))
-    (cond ((eq device (%canonical-device device)) pathname)
+  "PATHNAME with its device in canonical form (%CANONICAL-DEVICE) and version
+:NEWEST as NIL (ECL's #p\"/a\" has :NEWEST, a parsed string NIL)."
+  (let* ((device (pathname-device pathname))
+         (version (pathname-version pathname))
+         (canonical-version (if (eq version :newest) nil version)))
+    (cond ((and (eq device (%canonical-device device))
+                (eq version canonical-version))
+           pathname)
           #+ccl
           ((consp (pathname-directory pathname))
            ;; CCL's MAKE-PATHNAME folds `b/..' (see %MAKE-POSIX-PATHNAME).
            (make-pathname :name (pathname-name pathname)
                           :type (pathname-type pathname)
-                          :version (pathname-version pathname)
+                          :version canonical-version
                           :defaults (%ccl-directory-pathname
                                      (%canonical-device device)
                                      (pathname-directory pathname))))
-          (t (make-pathname :device (%canonical-device device) :defaults pathname)))))
+          (t (make-pathname :device (%canonical-device device)
+                            :version canonical-version
+                            :defaults pathname)))))
 
 (defun make-path (pathname &key (filesystem *filesystem*))
   (check-type filesystem filesystem)
