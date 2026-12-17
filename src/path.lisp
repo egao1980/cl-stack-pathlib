@@ -40,7 +40,7 @@
        (error 'path-error :path designator :filesystem filesystem
               :message "path belongs to a different filesystem"))
      (if directory
-         (make-path (uiop:ensure-directory-pathname (path-pathname designator))
+         (make-path (%ensure-directory-pathname (path-pathname designator))
                     :filesystem (path-filesystem designator))
          designator))
     ((and (not filesystem-p)
@@ -53,7 +53,7 @@
                 :message (format nil "URI handler for ~A did not return a path"
                                  (uri-scheme designator))))
        (if directory
-           (make-path (uiop:ensure-directory-pathname (path-pathname p))
+           (make-path (%ensure-directory-pathname (path-pathname p))
                       :filesystem (path-filesystem p))
            p)))
     ((and (not filesystem-p)
@@ -94,6 +94,20 @@ directory component."
           (when (consp dir)
             (let ((last (car (last dir))))
               (when (stringp last) last)))))))
+
+(defun %ensure-directory-pathname (designator)
+  "DESIGNATOR as a directory pathname, as UIOP:ENSURE-DIRECTORY-PATHNAME, but
+a pathname's name.type joins the directory as written: UIOP goes through
+FILE-NAMESTRING, which escapes * ? [ (SBCL) or a leading dot (CCL) (#88)."
+  (let ((name (and (pathnamep designator) (pathname-name designator)))
+        (type (and (pathnamep designator) (pathname-type designator))))
+    (if (and (stringp name) (or (null type) (stringp type) (eq type :unspecific)))
+        (make-pathname :directory (append (or (pathname-directory designator) (list :relative))
+                                          (list (if (stringp type)
+                                                    (format nil "~A.~A" name type)
+                                                    name)))
+                       :name nil :type nil :version nil :defaults designator)
+        (uiop:ensure-directory-pathname designator))))
 
 (defun %logical-parent (pn)
   "Pathlib .parent: containing directory of a file, or parent of a directory."
@@ -215,7 +229,7 @@ Windows drive is RFC 8089 path-absolute: `/C:/Users/foo` (not unix-namestring)."
 (defun %parse-posix (string &key directory)
   "Parse STRING as a unix path without collapsing `..`."
   (let ((pn (%posix-string-to-pathname string :directory directory)))
-    (if directory (uiop:ensure-directory-pathname pn) pn)))
+    (if directory (%ensure-directory-pathname pn) pn)))
 
 (defun %collapse-dot-segments (pathname)
   "Pure collapse of `.` / `..`. Relative leading `..` is kept (pathlib / Boost)."

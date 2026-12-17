@@ -193,7 +193,7 @@ area stays open). A closed area signals AREA-ERROR."))
   "Create and return a new empty temp directory on FS, outside BASE."
   (let ((parent nil))
     (loop repeat 100
-          do (let ((candidate (uiop:ensure-directory-pathname
+          do (let ((candidate (%ensure-directory-pathname
                                (apply #'fs-make-temp fs
                                       :prefix (format nil "area-~36R-" (%temp-random (expt 36 6)))
                                       (when parent (list :directory parent))))))
@@ -208,7 +208,7 @@ area stays open). A closed area signals AREA-ERROR."))
                       ;; on macOS, RUNNER~1 on Windows) while listings under
                       ;; the root come back canonical.
                       (return-from %fresh-area-directory
-                        (uiop:ensure-directory-pathname
+                        (%ensure-directory-pathname
                          (fs-resolve fs candidate :strict t)))))))
     (error 'path-error :filesystem fs :path base
                        :message "could not make a fresh area directory")))

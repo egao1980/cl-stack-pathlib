@@ -97,9 +97,21 @@ adapters convert them."))
                       (or (char<= #\0 c #\9) (char<= #\a c #\f))))))
 
 (defun %snapshot-bad-path-p (path)
+  "True unless PATH is a relative POSIX path of plain names: no empty, `.` or
+`..` segment (so no leading or trailing `/`), no NUL and no backslash (#86)."
   (or (zerop (length path))
-      (char= (char path 0) #\/)
-      (char= (char path (1- (length path))) #\/)))
+      (find (code-char 0) path)
+      (find (code-char 92) path)
+      (some (lambda (segment) (member segment '("" "." "..") :test #'string=))
+            (uiop:split-string path :separator "/"))))
+
+(defun %link-prefix (path links)
+  "The first proper prefix of PATH (a directory on its way) that LINKS, a hash
+table of paths, holds; or NIL."
+  (loop for k = (position #\/ path) then (position #\/ path :start (1+ k))
+        while k
+        do (let ((prefix (subseq path 0 k)))
+             (when (gethash prefix links) (return prefix)))))
 
 (defun snapshot-manifest-octets (entries)
   "The canonical manifest of ENTRIES (SNAPSHOT-ENTRY objects, any order) as
@@ -193,7 +205,19 @@ OCTETS-HASH of the result is the snapshot id."
                            (bad "unsorted or duplicate path ~S" path))
                          (setf prev path)
                          (push (make-snapshot-entry path mode hash) out))))))))
-    (nreverse out)))
+    (let ((links (make-hash-table :test #'equal)))
+      ;; Nothing may sit under a symlink entry: restore would write through it (#86).
+      (dolist (e out)
+        (when (eq (snapshot-entry-mode e) :symlink)
+          (setf (gethash (snapshot-entry-path e) links) t)))
+      (dolist (e out)
+        (let ((link (%link-prefix (snapshot-entry-path e) links)))
+          (when link
+            (error 'snapshot-error
+                   :store store :id id
+                   :message (format nil "malformed snapshot manifest: path ~S is under the symlink entry ~S"
+                                    (snapshot-entry-path e) link)))))
+      (nreverse out))))
 
 (defun parse-snapshot-manifest (octets)
   "The SNAPSHOT-ENTRY list (sorted by path) encoded in OCTETS. A malformed
@@ -333,7 +357,7 @@ digest (such an id is never in the store)."
       (dolist (sub (fs-iterdir fs dir))
         (let ((prefix (%entry-name sub)))
           (when (and (%lower-hex-p prefix 2) (fs-directory-p fs sub))
-            (dolist (f (fs-iterdir fs (uiop:ensure-directory-pathname sub)))
+            (dolist (f (fs-iterdir fs (%ensure-directory-pathname sub)))
               (let ((rest (%entry-name f)))
                 (when (and (%lower-hex-p rest 62) (fs-file-p fs f))
                   (push (concatenate 'string "sha256:" prefix rest) out))))))))
@@ -417,7 +441,7 @@ PATHNAME follow EXECUTABLE. A no-op on backends without modes.")
 
 (defun %dir-root (fs designator)
   "Absolute directory pathname of DESIGNATOR on FS."
-  (uiop:ensure-directory-pathname (fs-absolute fs designator)))
+  (%ensure-directory-pathname (fs-absolute fs designator)))
 
 (defstruct (%node (:constructor %make-node (path kind pathname))
                   (:copier nil) (:predicate nil))
@@ -453,7 +477,7 @@ and a symlink, file or ignored directory there stops the descent) or NIL
                                 (push (%make-node rel :symlink pn) out)))
                              ((fs-directory-p fs pn)
                               (unless (ignored-p rel t)
-                                (let ((d (uiop:ensure-directory-pathname pn)))
+                                (let ((d (%ensure-directory-pathname pn)))
                                   (when whole
                                     (push (%make-node rel :directory d) out))
                                   (visit d (concatenate 'string rel "/") whole))))
@@ -559,7 +583,7 @@ symlink there."
 never ROOT itself."
   (loop for k = (position #\/ rel :from-end t) then (position #\/ rel :from-end t :end k)
         while (and k (plusp k))
-        do (let ((d (uiop:ensure-directory-pathname (fs-join fs root (subseq rel 0 k)))))
+        do (let ((d (%ensure-directory-pathname (fs-join fs root (subseq rel 0 k)))))
              (if (and (not (fs-symlink-p fs (fs-join fs root (subseq rel 0 k))))
                       (fs-directory-p fs d)
                       (null (fs-iterdir fs d)))
@@ -572,9 +596,20 @@ never ROOT itself."
     (check-type bits (or null (integer 0)))
     bits))
 
+(defun %check-no-link-parent (fs root rel)
+  "Signal SNAPSHOT-ERROR when a directory on the way from ROOT to REL is a
+symlink: nothing is written or removed through a link (#86)."
+  (loop for k = (position #\/ rel) then (position #\/ rel :start (1+ k))
+        while k
+        do (let ((dir (subseq rel 0 k)))
+             (when (fs-symlink-p fs (fs-join fs root dir))
+               (error 'snapshot-error
+                      :message (format nil "~S is under the symlink ~S" rel dir))))))
+
 (defun %write-entry (fs root entry octets &optional mode)
   "Make REL under ROOT hold ENTRY, whose content (file bytes or UTF-8 symlink
 target) is OCTETS. MODE as FS-RESTORE's."
+  (%check-no-link-parent fs root (snapshot-entry-path entry))
   (let ((pn (fs-join fs root (snapshot-entry-path entry))))
     ;; FS-WRITE-ATOMIC writes through symlinks: drop a link first.
     (when (fs-symlink-p fs pn) (fs-unlink fs pn))
@@ -594,6 +629,7 @@ removals first (pruning directories they leave empty), then writes and mode
 changes. OCTETS-OF maps a SNAPSHOT-ENTRY to its content octets."
   (dolist (c (reverse changes))
     (when (eq (fs-change-kind c) :removed)
+      (%check-no-link-parent fs root (fs-change-path c))
       (fs-unlink fs (fs-join fs root (fs-change-path c)) :missing-ok t)
       (%prune-empty-parents fs root (fs-change-path c))))
   (dolist (c changes)

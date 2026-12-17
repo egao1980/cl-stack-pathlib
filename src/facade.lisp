@@ -77,7 +77,7 @@
 (defun parent (designator)
   (let ((p (ensure-path designator)))
     (%wrap (path-filesystem p)
-           (uiop:ensure-directory-pathname
+           (%ensure-directory-pathname
             (%logical-parent (path-pathname p))))))
 
 (defun parents (designator)
@@ -253,7 +253,7 @@ segments of the path, or the whole path when PATTERN is absolute."
   (let* ((p (ensure-path designator))
          (b (ensure-path base :filesystem (path-filesystem p)))
          (abs (fs-absolute (path-filesystem p) (path-pathname p)))
-         (dir (uiop:ensure-directory-pathname
+         (dir (%ensure-directory-pathname
                (fs-absolute (path-filesystem b) (path-pathname b)))))
     (unless (%directory-under-p abs dir)
       (error 'not-relative-error
@@ -378,16 +378,17 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
   (rename-path source target :replace replace))
 
 (defun rmtree (designator &key (missing-ok nil))
-  "Remove a file or a directory tree (shutil.rmtree / rm -rf)."
+  "Remove a file or a directory tree (shutil.rmtree / rm -rf). A link,
+dangling or not, is removed itself, never followed (#87)."
   (with-path-restarts
     (let ((p (ensure-path designator)))
       (cond
+        ((symlink-p p)
+         (unlink p :missing-ok t))
         ((not (exists-p p))
          (unless missing-ok
            (error 'path-not-found :path p :filesystem (path-filesystem p)
-                  :message "rmtree target does not exist")))
-        ((symlink-p p)
-         (unlink p :missing-ok t))
+                                  :message "rmtree target does not exist")))
         ((directory-p p)
          (dolist (child (iterdir p))
            (rmtree child :missing-ok t))
@@ -475,17 +476,28 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
     (%wrap (path-filesystem p)
            (fs-read-symlink (path-filesystem p) (path-pathname p)))))
 
+(defun %make-temp (filesystem directory prefix suffix kind)
+  "A new temp KIND (:FILE / :DIRECTORY) made by this call: names from
+FS-MAKE-TEMP until %FS-CREATE-TEMP makes one (#90)."
+  (loop repeat 100
+        for pn = (fs-make-temp filesystem :directory directory :prefix prefix :suffix suffix)
+        when (%fs-create-temp filesystem pn kind)
+          return (if (eq kind :directory) (fs-parse filesystem pn :directory t) pn)
+        finally (error 'path-error :filesystem filesystem :path directory
+                                   :message "no free temp name")))
+
 (defun make-temp-file (&key directory (prefix "cl-stack-") (suffix ".tmp")
-                            (filesystem *filesystem*))
-  (let ((pn (fs-make-temp filesystem :directory (when directory (%pn directory))
-                                     :prefix prefix :suffix suffix)))
-    (fs-touch filesystem pn)
-    (%wrap filesystem pn)))
+                         (filesystem *filesystem*))
+  "A new empty file, made by this call and never an existing one: mode 0600
+on the local filesystem (mkstemp)."
+  (%wrap filesystem (%make-temp filesystem (when directory (%pn directory))
+                                prefix suffix :file)))
 
 (defun make-temp-directory (&key directory (prefix "cl-stack-") (filesystem *filesystem*))
-  (let ((pn (fs-make-temp filesystem :directory (when directory (%pn directory))
-                                     :prefix prefix :suffix "")))
-    (%wrap filesystem (fs-mkdir filesystem pn :parents t :exist-ok t))))
+  "A new empty directory, made by this call and never an existing one: mode
+0700 on the local filesystem (mkdtemp)."
+  (%wrap filesystem (%make-temp filesystem (when directory (%pn directory))
+                                prefix "" :directory)))
 
 (defmacro with-temp-file ((var &rest keys) &body body)
   "Bind VAR to a new temp file; unlink it on unwind."

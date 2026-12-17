@@ -58,6 +58,13 @@
   (defun %ecl-access-x-p (namestring)
     (let ((namestring (%ecl-c namestring)))
       (ffi:c-inline (namestring) (:cstring) :bool "access(#0, X_OK) == 0" :one-liner t)))
+  (defun %ecl-mkdir (namestring mode)
+    (let ((namestring (%ecl-c namestring)))
+      (ffi:c-inline (namestring mode) (:cstring :int) :bool
+                    "mkdir(#0, (mode_t)#1) == 0" :one-liner t)))
+  (defun %ecl-unlink (namestring)
+    (let ((namestring (%ecl-c namestring)))
+      (ffi:c-inline (namestring) (:cstring) :bool "unlink(#0) == 0" :one-liner t)))
   (defun %ecl-symlink (target link)
     (let ((target (%ecl-c target)) (link (%ecl-c link)))
       (ffi:c-inline (target link) (:cstring :cstring) :bool "symlink(#0, #1) == 0" :one-liner t)))
@@ -266,12 +273,12 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
               (pathname designator)
               (string (%parse-posix designator))
               (path (path-pathname designator)))))
-    (if directory (uiop:ensure-directory-pathname pn) pn)))
+    (if directory (%ensure-directory-pathname pn) pn)))
 
 (defmethod fs-join ((fs local-filesystem) base relative)
   (uiop:merge-pathnames*
    (fs-parse fs relative)
-   (uiop:ensure-directory-pathname (fs-parse fs base))))
+   (%ensure-directory-pathname (fs-parse fs base))))
 
 (defmethod fs-parent ((fs local-filesystem) pathname)
   (%logical-parent (fs-parse fs pathname)))
@@ -281,7 +288,7 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
 
 (defmethod fs-absolute ((fs local-filesystem) pathname &key (defaults (uiop:getcwd)))
   (let ((pn (fs-parse fs pathname))
-        (base (uiop:ensure-directory-pathname (fs-parse fs defaults))))
+        (base (%ensure-directory-pathname (fs-parse fs defaults))))
     (if (uiop:absolute-pathname-p pn) pn (uiop:merge-pathnames* pn base))))
 
 (defmethod fs-resolve ((fs local-filesystem) pathname &key (strict t))
@@ -430,11 +437,11 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
 (defmethod fs-executable-p ((fs local-filesystem) pathname)
   #+sbcl
   (handler-case
-      (let ((mode (sb-posix:stat-mode (sb-posix:stat (namestring (fs-parse fs pathname))))))
+      (let ((mode (sb-posix:stat-mode (sb-posix:stat (%native (fs-parse fs pathname))))))
         (plusp (logand mode sb-posix:s-ixusr)))
     (error () nil))
   #+ecl
-  (%ecl-access-x-p (namestring (fs-parse fs pathname)))
+  (%ecl-access-x-p (%native (fs-parse fs pathname)))
   #+(and ccl unix)
   (%ccl-access-p (%native (fs-parse fs pathname)) 1)
   #+abcl
@@ -495,7 +502,7 @@ subdirectory; any other entry, a dangling link included, is a file."
                                (mode (handler-case (sb-posix:stat-mode (sb-posix:stat full))
                                        (sb-posix:syscall-error () nil))))
                           (if (and mode (= (logand mode #o170000) #o040000))
-                              (push (uiop:ensure-directory-pathname
+                              (push (%ensure-directory-pathname
                                      (uiop:parse-native-namestring full))
                                     dirs)
                               (push (uiop:parse-native-namestring full) files))))))
@@ -527,7 +534,7 @@ SBCL's iterator, UIOP."
                              (let ((full (uiop:parse-native-namestring
                                           (concatenate 'string ns name))))
                                (if (eq kind :directory)
-                                   (push (uiop:ensure-directory-pathname full) dirs)
+                                   (push (%ensure-directory-pathname full) dirs)
                                    (push full files))))))
                    ns nil)
           (flet ((by-name (list) (sort list #'string< :key #'namestring)))
@@ -584,23 +591,60 @@ symlinks to directories included."
   (uiop:subdirectories dir))
 
 (defmethod fs-iterdir ((fs local-filesystem) pathname)
-  (let ((dir (uiop:ensure-directory-pathname (fs-parse fs pathname))))
+  (let ((dir (%ensure-directory-pathname (fs-parse fs pathname))))
     (unless (uiop:directory-exists-p dir)
       (error 'path-not-found :filesystem fs :path dir))
     (append (%local-files dir) (%local-subdirectories dir))))
 
 (defmethod fs-walk ((fs local-filesystem) pathname &key (top-down t) (follow-symlinks nil) ignore)
-  (let ((root (uiop:ensure-directory-pathname (fs-absolute fs pathname))))
+  (let ((root (%ensure-directory-pathname (fs-absolute fs pathname))))
     (%walk-tree fs root
                 (lambda (dir)
-                  (let ((dir (uiop:ensure-directory-pathname dir)))
+                  (let ((dir (%ensure-directory-pathname dir)))
                     (values (ignore-errors (%local-files dir))
                             (ignore-errors (%local-subdirectories dir)))))
                 :top-down top-down :follow-symlinks follow-symlinks
                 :ignored-p (%ignore-predicate fs root ignore))))
 
+#+abcl
+(defun %abcl-mkdir (namestring mode)
+  "Files.createDirectory of NAMESTRING, with MODE as its POSIX permissions on
+unix (the umask applies). T, or NIL when it fails."
+  (handler-case
+      (progn
+        (java:jstatic "createDirectory" "java.nio.file.Files" (%abcl-path namestring)
+                      #+unix
+                      (java:jnew-array-from-list
+                       "java.nio.file.attribute.FileAttribute"
+                       (list (java:jstatic "asFileAttribute"
+                                           "java.nio.file.attribute.PosixFilePermissions"
+                                           (java:jstatic "fromString"
+                                                         "java.nio.file.attribute.PosixFilePermissions"
+                                                         (coerce (loop for bit from 8 downto 0
+                                                                       for ch across "rwxrwxrwx"
+                                                                       collect (if (logbitp bit mode) ch #\-))
+                                                                 'string)))))
+                      #-unix
+                      (java:jnew-array "java.nio.file.attribute.FileAttribute" 0))
+        t)
+    (java:java-exception () nil)))
+
+(defun %local-mkdir (fs dir mode)
+  "mkdir(2) of the directory DIR with permission bits MODE (less the umask),
+the name as written (no wildcard escapes). T when it made DIR; NIL when it
+could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
+  (let ((ns (%link-namestring fs dir)))
+    #+sbcl
+    (handler-case (progn (sb-posix:mkdir ns mode) t)
+      (sb-posix:syscall-error () nil))
+    #+(and ecl unix) (%ecl-mkdir ns mode)
+    #+(and ecl (not unix)) (handler-case (progn (si:mkdir ns mode) t) (error () nil))
+    #+(and ccl unix) (%ccl-mkdir ns mode)
+    #+abcl (%abcl-mkdir ns mode)
+    #-(or sbcl ecl (and ccl unix) abcl) (progn ns mode :unsupported)))
+
 (defmethod fs-mkdir ((fs local-filesystem) pathname &key (parents t) (exist-ok t))
-  (let ((dir (uiop:ensure-directory-pathname (fs-parse fs pathname))))
+  (let ((dir (%ensure-directory-pathname (fs-parse fs pathname))))
     (cond ((uiop:directory-exists-p dir)
            (unless exist-ok
              (restart-case
@@ -615,22 +659,22 @@ symlinks to directories included."
           (t
            (let ((parent (uiop:pathname-parent-directory-pathname dir)))
              (unless (uiop:directory-exists-p parent)
-               (%restart-create-parents fs dir))
-             #+sbcl (sb-posix:mkdir (namestring dir) #o755)
-             #+ecl (si:mkdir (namestring dir) #o755)
-             #+(and ccl unix)
-             (unless (%ccl-mkdir (%link-namestring fs dir) #o755)
-               (error 'path-error :filesystem fs :path dir :message "mkdir(2) failed"))
-             #-(or sbcl ecl (and ccl unix)) (ensure-directories-exist dir))
+               (%restart-create-parents fs dir)))
+           (let ((made (%local-mkdir fs dir #o755)))
+             (cond ((eq made :unsupported) (ensure-directories-exist dir))
+                   ((and (not made) (not (and exist-ok (uiop:directory-exists-p dir))))
+                    (error 'path-error :filesystem fs :path dir :message "mkdir(2) failed"))))
            dir))))
 
 (defmethod fs-rmdir ((fs local-filesystem) pathname)
-  (uiop:delete-empty-directory (uiop:ensure-directory-pathname (fs-parse fs pathname))))
+  (uiop:delete-empty-directory (%ensure-directory-pathname (fs-parse fs pathname))))
 
 (defun %local-delete-file (fs pn)
-  "Delete the file or link PN (a link itself, never its target); FILE-ERROR
-when it cannot. ABCL's DELETE-FILE leaves a dangling link in place, so ABCL
-calls Files.delete (refusing a directory, as DELETE-FILE does)."
+  "Delete the file or link PN (a link itself, never its target; a directory
+form such as link/ names the link); FILE-ERROR when it cannot. ABCL's
+DELETE-FILE leaves a dangling link in place, so ABCL calls Files.delete
+(refusing a directory, as DELETE-FILE does). ECL calls unlink(2): its
+DELETE-FILE of a link to a directory tries rmdir(2) (#87)."
   #+abcl
   (let ((path (%abcl-path (%link-namestring fs pn))))
     (when (java:jstatic "isDirectory" "java.nio.file.Files" path (%abcl-link-options nil))
@@ -638,21 +682,27 @@ calls Files.delete (refusing a directory, as DELETE-FILE does)."
     (handler-case (java:jstatic "delete" "java.nio.file.Files" path)
       (java:java-exception ()
         (error 'file-error :pathname pn))))
-  #-abcl
-  (progn fs (delete-file pn)))
+  #+(and ecl unix)
+  (unless (%ecl-unlink (%link-namestring fs pn))
+    (error 'file-error :pathname pn))
+  #-(or abcl (and ecl unix))
+  (delete-file (if (uiop:directory-pathname-p pn) (%local-file-form fs pn) pn)))
 
 (defmethod fs-unlink ((fs local-filesystem) pathname &key (missing-ok nil))
   (let ((pn (fs-parse fs pathname)))
     (handler-case (progn (%local-delete-file fs pn) t)
-      (file-error ()
+      (file-error (e)
         (return-from fs-unlink
-          (if missing-ok
-              nil
-              (%restart-path-not-found fs pn
-                                       :message "file does not exist"
-                                       :allow-create-file nil
-                                       :allow-create-directory nil
-                                       :allow-ignore t)))))))
+          (cond ((%local-present-p fs pn)
+                 ;; There but not deletable (permissions, a directory): not "missing" (#89).
+                 (error 'path-error :filesystem fs :path pn :cause e
+                                    :message "cannot delete"))
+                (missing-ok nil)
+                (t (%restart-path-not-found fs pn
+                                            :message "file does not exist"
+                                            :allow-create-file nil
+                                            :allow-create-directory nil
+                                            :allow-ignore t))))))))
 
 (defmethod fs-touch ((fs local-filesystem) pathname &key (exist-ok t))
   (let ((pn (fs-parse fs pathname)))
@@ -682,7 +732,7 @@ calls Files.delete (refusing a directory, as DELETE-FILE does)."
   "Truename of the absolute PN as a directory; when missing, the truename of
 its nearest existing ancestor with the missing names appended (links in the
 existing part resolved, unlike UIOP:TRUENAMIZE)."
-  (let ((pn (uiop:ensure-directory-pathname pn)))
+  (let ((pn (%ensure-directory-pathname pn)))
     (loop with down = '()
           for dir = pn then (uiop:pathname-parent-directory-pathname dir)
           for true = (uiop:probe-file* dir :truename t)
@@ -690,7 +740,7 @@ existing part resolved, unlike UIOP:TRUENAMIZE)."
             do (return (uiop:merge-pathnames*
                         (make-pathname :directory (cons :relative down) :name nil
                                        :type nil :version nil :defaults pn)
-                        (uiop:ensure-directory-pathname true)))
+                        (%ensure-directory-pathname true)))
           when (null (rest (pathname-directory dir)))
             do (return pn)
           do (push (car (last (pathname-directory dir))) down))))
@@ -721,7 +771,7 @@ so docs/ would be \"under\" Docs/ on a case-sensitive volume."
   "FROM and TO differ only in the case of the last component and name one
 existing file or directory: a case-only rename on a case-insensitive volume
 (macOS, Windows). Two hard links to one file have other names: never this."
-  (flet ((dir (p) (pathname-directory (uiop:ensure-directory-pathname (fs-absolute fs p)))))
+  (flet ((dir (p) (pathname-directory (%ensure-directory-pathname (fs-absolute fs p)))))
     (let* ((a (dir from)) (b (dir to))
            (na (car (last a))) (nb (car (last b))))
       (and (stringp na) (stringp nb)
@@ -781,16 +831,19 @@ name, since TO already \"exists\" (it is FROM)."
     ;; A directory onto itself: a no-op, as rename(2) and memory (ECL's
     ;; RENAME-FILE says "already exists").
     (when (and (fs-directory-p fs from)
-               (uiop:pathname-equal (uiop:ensure-directory-pathname (fs-absolute fs from))
-                                    (uiop:ensure-directory-pathname (fs-absolute fs to))))
+               (uiop:pathname-equal (%ensure-directory-pathname (fs-absolute fs from))
+                                    (%ensure-directory-pathname (fs-absolute fs to))))
       (return-from fs-rename to))
     ;; A file over an existing file (or link): rename(2) / MoveFileEx, which
     ;; replace. CL:RENAME-FILE does not replace on ECL ("... already exists").
-    (if (and (not (fs-directory-p fs from))
-             (or (fs-exists-p fs to) (fs-symlink-p fs to))
-             (not (fs-directory-p fs to)))
-        (%local-rename fs from to)
-        (rename-file from to))
+    (cond ((and (not (fs-directory-p fs from))
+                (fs-directory-p fs to))
+           ;; A file onto a directory: CL:RENAME-FILE moves it inside.
+           (rename-file from to))
+          (t
+           ;; rename(2) / MoveFileEx on both names in file form, so a TO with
+           ;; no type stays without one (CL:RENAME-FILE merged FROM's: #85).
+           (%local-rename fs (%local-file-form fs from) (%local-file-form fs to))))
     to))
 
 (defun %local-copy-file (from to)
@@ -866,13 +919,13 @@ tree FROM would replace a real directory, or NIL."
       (when (%local-real-dir-p fs dst)
         (if (%local-real-dir-p fs src)
             (let ((below (%local-tree-copy-conflict
-                          fs (uiop:ensure-directory-pathname src)
-                          (uiop:ensure-directory-pathname dst))))
+                          fs (%ensure-directory-pathname src)
+                          (%ensure-directory-pathname dst))))
               (when below (return below)))
             (return dst))))))
 
 (defun %local-copy-tree (fs from to)
-  (let ((dir (uiop:ensure-directory-pathname to)))
+  (let ((dir (%ensure-directory-pathname to)))
     (unless (%local-real-dir-p fs to)
       (when (%local-present-p fs to)
         (fs-unlink fs (fs-join fs (fs-parent fs dir) (%entry-name dir))))
@@ -884,21 +937,23 @@ tree FROM would replace a real directory, or NIL."
                (when (%local-present-p fs dst) (fs-unlink fs dst))
                (fs-create-symlink fs dst (%pathname-as-posix (fs-read-symlink fs src))))
               ((fs-directory-p fs src)
-               (%local-copy-tree fs (uiop:ensure-directory-pathname src) dst))
+               (%local-copy-tree fs (%ensure-directory-pathname src) dst))
               (t
                (when (fs-symlink-p fs dst) (fs-unlink fs dst))
                (%local-copy-file src dst)))))))
 (defmethod fs-create-symlink ((fs local-filesystem) link target)
+  ;; TARGET is stored as written: its POSIX string, never NAMESTRING, which
+  ;; escapes * ? [ (#88).
   ;; sb-posix:symlink is Unix-only (absent on Windows SBCL).
   #+(and sbcl unix)
   (progn
-    (sb-posix:symlink (namestring (fs-parse fs target))
-                      (namestring (fs-parse fs link)))
+    (sb-posix:symlink (%pathname-as-posix (fs-parse fs target))
+                      (%link-namestring fs link))
     (fs-parse fs link))
   #+(and ecl unix)
   (progn
-    (unless (%ecl-symlink (namestring (fs-parse fs target))
-                          (namestring (fs-parse fs link)))
+    (unless (%ecl-symlink (%pathname-as-posix (fs-parse fs target))
+                          (%link-namestring fs link))
       (error 'path-error :filesystem fs :path link :message "symlink failed"))
     (fs-parse fs link))
   #+(or (and ccl unix) (and abcl unix))
@@ -912,15 +967,12 @@ tree FROM would replace a real directory, or NIL."
   (%unsupported fs 'fs-create-symlink link))
 
 (defmethod fs-read-symlink ((fs local-filesystem) pathname)
+  ;; The target is parsed as a POSIX string, never with PATHNAME, which reads
+  ;; * ? [ as wildcards (#88).
   #+(and sbcl unix)
-  (pathname (sb-posix:readlink (namestring (fs-parse fs pathname))))
-  #+(and ecl unix)
-  (let ((target (%ecl-readlink (namestring (fs-parse fs pathname)))))
-    (if target
-        (pathname target)
-        (error 'path-error :filesystem fs :path pathname :message "readlink failed")))
-  #+(or (and ccl unix) (and abcl unix))
-  (let ((target (#+ccl %ccl-readlink #+abcl %abcl-readlink
+  (%parse-posix (sb-posix:readlink (%link-namestring fs pathname)))
+  #+(or (and ecl unix) (and ccl unix) (and abcl unix))
+  (let ((target (#+ecl %ecl-readlink #+ccl %ccl-readlink #+abcl %abcl-readlink
                  (%link-namestring fs pathname))))
     (if target
         (%parse-posix target)
@@ -933,17 +985,23 @@ tree FROM would replace a real directory, or NIL."
     (handler-case
         (with-open-file (s pn :direction :input
                            :element-type '(unsigned-byte 8) :if-does-not-exist :error)
-          (let* ((len (file-length s))
-                 (buf (make-array len :element-type '(unsigned-byte 8))))
-            (read-sequence buf s)
-            buf))
-      (file-error ()
+          (progn
+            ;; ABCL answers an unreadable file with a NIL stream, not a FILE-ERROR.
+            (unless s (error 'file-error :pathname pn))
+            (let* ((len (file-length s))
+                   (buf (make-array len :element-type '(unsigned-byte 8))))
+              (read-sequence buf s)
+              buf)))
+      (file-error (e)
         (return-from fs-read-bytes
-          (%restart-path-not-found fs pn
-                                   :message "file does not exist"
-                                   :allow-create-file t
-                                   :allow-create-directory nil
-                                   :allow-ignore nil))))))
+          (if (fs-exists-p fs pn)
+              ;; There but not readable (permissions, a directory): not "missing" (#89).
+              (error 'path-error :filesystem fs :path pn :cause e :message "cannot read")
+              (%restart-path-not-found fs pn
+                                       :message "file does not exist"
+                                       :allow-create-file t
+                                       :allow-create-directory nil
+                                       :allow-ignore nil)))))))
 
 (defmethod fs-write-bytes ((fs local-filesystem) pathname bytes
                            &key (append nil)
@@ -971,11 +1029,22 @@ tree FROM would replace a real directory, or NIL."
                               :if-exists if-exists
                               :if-does-not-exist if-does-not-exist)
           (write-sequence bytes s))
-      (file-error ()
-        (%restart-create-parents fs pn)))
+      (file-error (e)
+        ;; Decide from the state, not the condition (#89): only a missing parent
+        ;; offers CREATE-PARENTS.
+        (let ((parent (uiop:pathname-parent-directory-pathname pn)))
+          (cond ((not (or (null parent) (uiop:directory-exists-p parent)))
+                 (%restart-create-parents fs pn))
+                ((and (eq if-exists :error) (%local-present-p fs pn))
+                 (error 'path-exists-error :filesystem fs :path pn :cause e))
+                ((and (eq if-does-not-exist :error) (not (fs-exists-p fs pn)))
+                 (error 'path-not-found :filesystem fs :path pn :cause e
+                                        :message "file does not exist"))
+                (t (error 'path-error :filesystem fs :path pn :cause e
+                                      :message "cannot write"))))))
     pn))
 (defmethod fs-make-temp ((fs local-filesystem) &key (directory nil) (prefix "cl-stack-") (suffix ""))
-  (let* ((dir (uiop:ensure-directory-pathname
+  (let* ((dir (%ensure-directory-pathname
                (or directory (uiop:temporary-directory))))
          (name (loop for name = (format nil "~A~A" prefix (%temp-name-token))
                      unless (or (probe-file (merge-pathnames name dir))
@@ -984,6 +1053,36 @@ tree FROM would replace a real directory, or NIL."
     (if (and suffix (plusp (length suffix)))
         (merge-pathnames (make-pathname :name name :type (string-left-trim "." suffix)) dir)
         (merge-pathnames (make-pathname :name name) dir))))
+
+(defmethod %fs-create-temp ((fs local-filesystem) pathname kind)
+  "As mkstemp / mkdtemp (#90): create PATHNAME exclusively, a file with mode
+0600 (open O_CREAT|O_EXCL) or a directory with mode 0700 (mkdir(2)), the
+umask applied. NIL when anything, a link included, is already there."
+  (flet ((taken () (return-from %fs-create-temp nil)))
+    (when (%local-present-p fs pathname) (taken))
+    (let ((parent (uiop:pathname-parent-directory-pathname
+                   (%ensure-directory-pathname pathname))))
+      (unless (uiop:directory-exists-p parent)
+        (fs-mkdir fs parent :parents t :exist-ok t)))
+    (ecase kind
+      (:file
+       (multiple-value-bind (stream mode-applied)
+           (handler-case (%local-create-temp fs pathname #o600)
+             (path-error (e)
+               (if (%local-present-p fs pathname) (taken) (error e))))
+         (close stream)
+         (unless mode-applied (%local-chmod pathname #o600))
+         t))
+      (:directory
+       (let ((made (%local-mkdir fs pathname #o700)))
+         (cond ((eq made t) t)
+               ((eq made :unsupported)
+                (ensure-directories-exist (%ensure-directory-pathname pathname))
+                (%local-chmod (%ensure-directory-pathname pathname) #o700)
+                t)
+               ((%local-present-p fs pathname) (taken))
+               (t (error 'path-error :filesystem fs :path pathname
+                                     :message "mkdir(2) failed"))))))))
 
 (defmethod fs-same-p ((fs local-filesystem) a b)
   (handler-case
@@ -1486,6 +1585,13 @@ included), so atomic writes go through links."
 
 (defvar *local-filesystem* (make-local-filesystem)
   "Process-wide local FS used by file:// URIs and the default *FILESYSTEM*.")
+
+(defun local-filesystem ()
+  "The process-wide local filesystem: the one file:// URIs and the default
+*FILESYSTEM* use. PATH-EQUAL compares filesystems by identity, so code that
+makes local PATHs to compare with others takes this instance, not a new
+MAKE-LOCAL-FILESYSTEM."
+  *local-filesystem*)
 
 (defun %parse-file-uri (uri)
   (let* ((rest (if (and (>= (length uri) 7)

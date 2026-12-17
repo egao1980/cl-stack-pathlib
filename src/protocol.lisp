@@ -226,6 +226,21 @@ that loads one specializes this."))
   (declare (ignore directory prefix suffix))
   (%unsupported fs 'fs-make-temp nil))
 
+(defgeneric %fs-create-temp (fs pathname kind)
+  (:documentation "Make PATHNAME (a name FS-MAKE-TEMP picked) as a fresh KIND,
+:FILE or :DIRECTORY, private to this user where the backend has modes. NIL
+when something is already there: the caller picks another name. Never adopts
+an existing file, directory or link."))
+
+(defmethod %fs-create-temp ((fs filesystem) pathname kind)
+  (when (or (fs-symlink-p fs pathname) (fs-exists-p fs pathname))
+    (return-from %fs-create-temp nil))
+  (handler-case
+      (ecase kind
+        (:file (fs-touch fs pathname :exist-ok nil) t)
+        (:directory (fs-mkdir fs pathname :parents t :exist-ok nil) t))
+    (path-exists-error () nil)))
+
 ;;; --- H2a value classes (defined here so backends can make them) ----------
 
 (defclass file-stat ()

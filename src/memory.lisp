@@ -9,6 +9,11 @@
    (home :initform "/home" :accessor memory-fs-home))
   (:default-initargs :name "memory"))
 
+(defmethod initialize-instance :after ((fs memory-filesystem) &key)
+  ;; The root exists from the start, also for a subclass made with
+  ;; MAKE-INSTANCE (#91).
+  (setf (gethash "/" (memory-fs-root fs)) :dir))
+
 (defun %abs-posix-cwd (s)
   (cond ((string= s "") "/")
         ((char= (char s 0) #\/) s)
@@ -104,12 +109,12 @@ taken from the real parent (the leaf is kept, as lstat(2) does)."
               (pathname designator)
               (string (%parse-posix designator))
               (path (path-pathname designator)))))
-    (if directory (uiop:ensure-directory-pathname pn) pn)))
+    (if directory (%ensure-directory-pathname pn) pn)))
 
 (defmethod fs-join ((fs memory-filesystem) base relative)
   (uiop:merge-pathnames*
    (fs-parse fs relative)
-   (uiop:ensure-directory-pathname (fs-parse fs base))))
+   (%ensure-directory-pathname (fs-parse fs base))))
 
 (defmethod fs-parent ((fs memory-filesystem) pathname)
   (%logical-parent (fs-parse fs pathname)))
@@ -257,7 +262,7 @@ named under PATHNAME as given."
                 :ignored-p (%ignore-predicate fs root ignore))))
 
 (defmethod fs-mkdir ((fs memory-filesystem) pathname &key (parents t) (exist-ok t))
-  (let* ((abs (uiop:ensure-directory-pathname (fs-absolute fs pathname)))
+  (let* ((abs (%ensure-directory-pathname (fs-absolute fs pathname)))
          (key (%mem-key fs abs)))
     ;; A dangling link is there too: mkdir(2) fails with EEXIST.
     (when (or (fs-exists-p fs abs) (fs-symlink-p fs abs))

@@ -357,4 +357,5 @@
    #:clone-error-code
    #:use-copy
    #:invoke-use-copy
-   #:area-clone-report))
+   #:area-clone-report
+   #:path-error-cause))
