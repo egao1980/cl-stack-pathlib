@@ -9,11 +9,42 @@
 
 (defun path-p (x) (typep x 'path))
 
+(defun %canonical-device (device)
+  "DEVICE with \"no device\" spelled one way: a CL pathname has NIL, a
+parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
+:UNSPECIFIC). Unequal spellings made EQUAL and RELATIVE-TO fail (#95)."
+  (if (member device '(nil :unspecific))
+      #-ecl :unspecific #+ecl nil
+      device))
+
+(defun %canonical-pathname (pathname)
+  "PATHNAME with its device in canonical form (%CANONICAL-DEVICE) and version
+:NEWEST as NIL (ECL's #p\"/a\" has :NEWEST, a parsed string NIL)."
+  (let* ((device (pathname-device pathname))
+         (version (pathname-version pathname))
+         (canonical-version (if (eq version :newest) nil version)))
+    (cond ((and (eq device (%canonical-device device))
+                (eq version canonical-version))
+           pathname)
+          #+ccl
+          ((consp (pathname-directory pathname))
+           ;; CCL's MAKE-PATHNAME folds `b/..' (see %MAKE-POSIX-PATHNAME).
+           (make-pathname :name (pathname-name pathname)
+                          :type (pathname-type pathname)
+                          :version canonical-version
+                          :defaults (%ccl-directory-pathname
+                                     (%canonical-device device)
+                                     (pathname-directory pathname))))
+          (t (make-pathname :device (%canonical-device device)
+                            :version canonical-version
+                            :defaults pathname)))))
+
 (defun make-path (pathname &key (filesystem *filesystem*))
   (check-type filesystem filesystem)
   (make-instance 'path
                  :filesystem filesystem
-                 :pathname (uiop:ensure-pathname pathname :want-pathname t)))
+                 :pathname (%canonical-pathname
+                            (uiop:ensure-pathname pathname :want-pathname t))))
 
 (defmethod print-object ((p path) stream)
   (let ((s (ignore-errors (uiop:unix-namestring (path-pathname p)))))

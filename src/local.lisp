@@ -270,7 +270,7 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
 
 (defmethod fs-parse ((fs local-filesystem) designator &key directory)
   (let ((pn (etypecase designator
-              (pathname designator)
+              (pathname (%canonical-pathname designator))
               (string (%parse-posix designator))
               (path (path-pathname designator)))))
     (if directory (%ensure-directory-pathname pn) pn)))
@@ -751,7 +751,8 @@ name with EQUAL. Not UIOP:SUBPATHP: CCL's ENOUGH-NAMESTRING ignores case,
 so docs/ would be \"under\" Docs/ on a case-sensitive volume."
   (let ((s (pathname-directory sub))
         (b (pathname-directory base)))
-    (and (equal (pathname-device sub) (pathname-device base))
+    (and (equal (%canonical-device (pathname-device sub))
+                (%canonical-device (pathname-device base)))
          (<= (length b) (length s))
          (equal b (subseq s 0 (length b))))))
 

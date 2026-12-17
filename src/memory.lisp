@@ -106,7 +106,7 @@ taken from the real parent (the leaf is kept, as lstat(2) does)."
 
 (defmethod fs-parse ((fs memory-filesystem) designator &key directory)
   (let ((pn (etypecase designator
-              (pathname designator)
+              (pathname (%canonical-pathname designator))
               (string (%parse-posix designator))
               (path (path-pathname designator)))))
     (if directory (%ensure-directory-pathname pn) pn)))

@@ -219,7 +219,7 @@ and a % without two hex digits is kept literally."
 
 (defmethod fs-parse ((fs zip-filesystem) designator &key directory)
   (let ((pn (etypecase designator
-              (pathname designator)
+              (pathname (%canonical-pathname designator))
               (string (%parse-posix designator))
               (path (path-pathname designator)))))
     (if directory (%ensure-directory-pathname pn) pn)))
