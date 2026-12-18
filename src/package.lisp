@@ -358,4 +358,17 @@
    #:use-copy
    #:invoke-use-copy
    #:area-clone-report
-   #:path-error-cause))
+   #:path-error-cause
+   ;; beneath a root (#92)
+   #:path-escape
+   #:path-escape-root
+   #:fs-open-beneath
+   #:fs-stat-beneath
+   #:fs-iterdir-beneath
+   #:fs-write-atomic-beneath
+   #:open-beneath
+   #:read-bytes-beneath
+   #:stat-beneath
+   #:iterdir-beneath
+   #:write-bytes-beneath
+   #:write-text-beneath))
