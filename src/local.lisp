@@ -51,6 +51,14 @@
       (ffi:c-inline (namestring mode) (:cstring :int) :int
         "{ int fd = open(#0, O_CREAT | O_EXCL | O_WRONLY, (mode_t)#1);
            @(return) = (fd >= 0) ? fd : -errno; }")))
+  (defun %ecl-open-literal (pn direction if-exists)
+    (let* ((name (%ecl-c (%native pn)))
+           (mode (if (eq direction :input) 0 (ecase if-exists (:supersede 1) (:append 2))))
+           (fd (ffi:c-inline (name mode) (:cstring :int) :int
+                             "open(#0, #1 == 0 ? O_RDONLY : O_WRONLY | O_CREAT | (#1 == 1 ? O_TRUNC : O_APPEND), 0666)"
+                             :one-liner t)))
+      (when (minusp fd) (error 'file-error :pathname pn))
+      (ext:make-stream-from-fd fd direction :element-type '(unsigned-byte 8) :buffering :full)))
   (defun %ecl-umask (mask)
     (ffi:c-inline (mask) (:int) :int "(int)umask((mode_t)#0)" :one-liner t))
   (defun %ecl-eloop ()
@@ -75,6 +83,13 @@
                      if (n < 0) @(return) = ECL_NIL;
                      else { buf[n] = 0; @(return) = ecl_make_simple_base_string(buf, n); } }")))
       (and raw (%ecl-lisp raw)))))
+
+(defun %native (pathname)
+  "OS namestring of PATHNAME. CCL rejects literal * and ? as wildcards."
+  #+(and ccl unix)
+  (when (wild-pathname-p pathname)
+    (return-from %native (%pathname-as-posix pathname)))
+  (uiop:native-namestring pathname))
 
 (defun %entry-pathname (dir name directory-p)
   "DIR/NAME as a pathname built from components (a directory form when
@@ -152,7 +167,7 @@ FOLLOW is NIL); on failure (values NIL :LOOP) or (values NIL :MISSING)."
                                            :signed-fullword))))
   (defun %ccl-entries (dir)
     "Entries of the directory DIR from readdir(3), as %POSIX-ENTRIES."
-    (let* ((ns (uiop:native-namestring dir))
+    (let* ((ns (%native dir))
            (handle (ccl::%open-dir ns))
            (files '())
            (dirs '()))
@@ -368,7 +383,7 @@ UIOP TRUENAMIZE alone is not enough — it succeeds for missing leaves."
   "Native namestring of PATHNAME in file form: a directory pathname such as
 dir/link/ loses its trailing slash, so lstat(2) sees the link itself rather
 than the directory it points at."
-  (let ((s (uiop:native-namestring (fs-parse fs pathname))))
+  (let ((s (%native (fs-parse fs pathname))))
     (if (and (> (length s) 1) (member (char s (1- (length s))) '(#\/ #+win32 #\\)))
         (subseq s 0 (1- (length s)))
         s)))
@@ -591,8 +606,8 @@ symlinks to directories included."
   (uiop:subdirectories dir))
 
 (defmethod fs-iterdir ((fs local-filesystem) pathname)
-  (let ((dir (%ensure-directory-pathname (fs-parse fs pathname))))
-    (unless (uiop:directory-exists-p dir)
+  (let ((dir (fs-parse fs pathname :directory t)))
+    (unless (fs-directory-p fs dir)
       (error 'path-not-found :filesystem fs :path dir))
     (append (%local-files dir) (%local-subdirectories dir))))
 
@@ -644,27 +659,28 @@ could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
     #-(or sbcl ecl (and ccl unix) abcl) (progn ns mode :unsupported)))
 
 (defmethod fs-mkdir ((fs local-filesystem) pathname &key (parents t) (exist-ok t))
-  (let ((dir (%ensure-directory-pathname (fs-parse fs pathname))))
-    (cond ((uiop:directory-exists-p dir)
-           (unless exist-ok
-             (restart-case
-                 (error 'path-exists-error :filesystem fs :path dir)
-               (overwrite ()
-                 :report (lambda (s) (format s "Keep existing directory ~A" dir))
-                 dir)))
-           dir)
-          (parents
-           (ensure-directories-exist (merge-pathnames (make-pathname :name "x") dir))
-           dir)
-          (t
-           (let ((parent (uiop:pathname-parent-directory-pathname dir)))
-             (unless (uiop:directory-exists-p parent)
-               (%restart-create-parents fs dir)))
-           (let ((made (%local-mkdir fs dir #o755)))
-             (cond ((eq made :unsupported) (ensure-directories-exist dir))
-                   ((and (not made) (not (and exist-ok (uiop:directory-exists-p dir))))
-                    (error 'path-error :filesystem fs :path dir :message "mkdir(2) failed"))))
-           dir))))
+  (let ((dir (fs-parse fs pathname :directory t)))
+    (when (fs-directory-p fs dir)
+      (unless exist-ok
+        (restart-case (error 'path-exists-error :filesystem fs :path dir)
+          (overwrite ()
+            :report (lambda (s) (format s "Keep existing directory ~A" dir)))))
+      (return-from fs-mkdir dir))
+    ;; ENSURE-DIRECTORIES-EXIST rejects literal names like "s*b" on some Lisps.
+    (when (and parents (not (wild-pathname-p dir)))
+      (ensure-directories-exist dir)
+      (return-from fs-mkdir dir))
+    (let ((parent (fs-parent fs dir)))
+      (unless (or (equal parent dir) (fs-directory-p fs parent))
+        (if parents
+            (fs-mkdir fs parent)
+            (%restart-create-parents fs dir))))
+    (case (%local-mkdir fs dir (if parents #o777 #o755))
+      (:unsupported (ensure-directories-exist dir))
+      ((nil)
+       (unless (and exist-ok (fs-directory-p fs dir))
+         (error 'path-error :filesystem fs :path dir :message "mkdir(2) failed"))))
+    dir))
 
 (defmethod fs-rmdir ((fs local-filesystem) pathname)
   (uiop:delete-empty-directory (%ensure-directory-pathname (fs-parse fs pathname))))
@@ -981,11 +997,33 @@ tree FROM would replace a real directory, or NIL."
   #-(and (or sbcl ecl ccl abcl) unix)
   (%unsupported fs 'fs-read-symlink pathname))
 
+(defun %open-octets (pn direction &key (if-exists :supersede)
+                                    (if-does-not-exist :error))
+  "Open a literal path. Some Lisps reject strings containing * even when
+the pathname was built directly from its components."
+  #+(and ccl unix)
+  (when (wild-pathname-p pn)
+    (setf pn (ccl:native-to-pathname (%native pn))))
+  #+(or abcl (and ecl unix))
+  (when (and (wild-pathname-p pn)
+             (or (eq direction :input)
+                 (and (eq if-does-not-exist :create)
+                      (member if-exists '(:supersede :append)))))
+    (return-from %open-octets
+      #+ecl (%ecl-open-literal pn direction if-exists)
+      #+abcl
+      (handler-case
+          (java:jobject-lisp-value
+           (java:jnew "org.armedbear.lisp.FileStream"
+                      pn '(unsigned-byte 8) direction if-exists :default))
+        (java:java-exception () (error 'file-error :pathname pn)))))
+  (open pn :direction direction :element-type '(unsigned-byte 8)
+           :if-exists if-exists :if-does-not-exist if-does-not-exist))
+
 (defmethod fs-read-bytes ((fs local-filesystem) pathname)
   (let ((pn (fs-parse fs pathname)))
     (handler-case
-        (with-open-file (s pn :direction :input
-                           :element-type '(unsigned-byte 8) :if-does-not-exist :error)
+        (with-open-stream (s (%open-octets pn :input))
           (progn
             ;; ABCL answers an unreadable file with a NIL stream, not a FILE-ERROR.
             (unless s (error 'file-error :pathname pn))
@@ -1008,41 +1046,35 @@ tree FROM would replace a real directory, or NIL."
                            &key (append nil)
                              (if-exists (if append :append :supersede))
                              (if-does-not-exist :create))
-  (let ((pn (fs-parse fs pathname)))
-    (let ((parent (uiop:pathname-parent-directory-pathname pn)))
-      (unless (or (null parent) (uiop:directory-exists-p parent))
-        (%restart-create-parents fs pn)))
+  (let* ((pn (fs-parse fs pathname))
+         (parent (fs-parent fs pn)))
+    (unless (or (null parent) (fs-directory-p fs parent))
+      (%restart-create-parents fs pn))
     ;; CCL's :SUPERSEDE makes a new file (the mode resets to the umask
     ;; default); write over the old one and truncate, as O_TRUNC does.
     #+(and ccl unix)
-    (when (and (eq if-exists :supersede) (uiop:file-exists-p pn))
-      (progn
-        (with-open-file (s pn :direction :output
-                              :element-type '(unsigned-byte 8)
-                              :if-exists :overwrite)
-          (write-sequence bytes s))
-        (unless (%ccl-truncate (%native pn) (length bytes))
-          (error 'path-error :filesystem fs :path pn :message "truncate(2) failed"))
-        (return-from fs-write-bytes pn)))
+    (when (and (eq if-exists :supersede) (fs-file-p fs pn))
+      (with-open-stream (s (%open-octets pn :output :if-exists :overwrite))
+        (write-sequence bytes s))
+      (unless (%ccl-truncate (%native pn) (length bytes))
+        (error 'path-error :filesystem fs :path pn :message "truncate(2) failed"))
+      (return-from fs-write-bytes pn))
     (handler-case
-        (with-open-file (s pn :direction :output
-                              :element-type '(unsigned-byte 8)
-                              :if-exists if-exists
-                              :if-does-not-exist if-does-not-exist)
+        (with-open-stream (s (%open-octets pn :output :if-exists if-exists
+                                           :if-does-not-exist if-does-not-exist))
           (write-sequence bytes s))
       (file-error (e)
         ;; Decide from the state, not the condition (#89): only a missing parent
         ;; offers CREATE-PARENTS.
-        (let ((parent (uiop:pathname-parent-directory-pathname pn)))
-          (cond ((not (or (null parent) (uiop:directory-exists-p parent)))
-                 (%restart-create-parents fs pn))
-                ((and (eq if-exists :error) (%local-present-p fs pn))
-                 (error 'path-exists-error :filesystem fs :path pn :cause e))
-                ((and (eq if-does-not-exist :error) (not (fs-exists-p fs pn)))
-                 (error 'path-not-found :filesystem fs :path pn :cause e
-                                        :message "file does not exist"))
-                (t (error 'path-error :filesystem fs :path pn :cause e
-                                      :message "cannot write"))))))
+        (cond ((not (or (null parent) (fs-directory-p fs parent)))
+               (%restart-create-parents fs pn))
+              ((and (eq if-exists :error) (%local-present-p fs pn))
+               (error 'path-exists-error :filesystem fs :path pn :cause e))
+              ((and (eq if-does-not-exist :error) (not (fs-exists-p fs pn)))
+               (error 'path-not-found :filesystem fs :path pn :cause e
+                                      :message "file does not exist"))
+              (t (error 'path-error :filesystem fs :path pn :cause e
+                                    :message "cannot write")))))
     pn))
 (defmethod fs-make-temp ((fs local-filesystem) &key (directory nil) (prefix "cl-stack-") (suffix ""))
   (let* ((dir (%ensure-directory-pathname
@@ -1097,10 +1129,6 @@ umask applied. NIL when anything, a link included, is already there."
   (format nil "file://~A" (uiop:unix-namestring (fs-absolute fs pathname))))
 
 ;;; --- H2a: ranged / streaming reads, hashes, atomic writes, stat -------------
-
-(defun %native (pathname)
-  "OS namestring of PATHNAME (no wildcard escapes, unlike NAMESTRING)."
-  (uiop:native-namestring pathname))
 
 (defun %local-not-found (fs pathname)
   (error 'path-not-found :filesystem fs :path pathname :message "file does not exist"))
