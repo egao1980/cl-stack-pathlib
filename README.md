@@ -133,6 +133,32 @@ Glob patterns use fnmatch rules on each `/`-separated segment: `*`, `?`, `[a-z]`
 
 Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link to a file (or a dangling link) in FILES and a link to a directory in DIRS. It walks a directory link only with `:follow-symlinks t`, and never one that leads back to a directory being walked. `glob` and `rglob` list links but never descend directory links, and their results stay under the base as spelled. `grep` skips links, as ripgrep does by default. `load-ignore-files` (`:ignore :auto`) never follows a link. `symlink-p` is true for a directory-form pathname of a link (`out/`). Memory filesystems resolve symlinks in parent directories, so `/link-to-dir/file` works there as it does on local. Temp names made by `fs-make-temp` no longer collide within one second.
 
+## Beneath a root (0.16.0)
+
+Read, write, list and stat a path under a root so that no symlink and no `..` takes the call out of it, with no gap between the check and the use (#92). For tools that act for someone else, e.g. an agent's file tools.
+
+```lisp
+(read-bytes-beneath root "src/a.lisp")        ; => octets, "src/a.lisp"
+(write-text-beneath root "new/b.txt" "hi" :expected-hash :absent)
+                                              ; => hash, T, "new/b.txt"
+(iterdir-beneath root ".")                    ; => (("src" . :directory) ("ln" . :symlink) ...), "."
+(stat-beneath root "ln")                      ; => file-stat of the target, "src"
+(open-beneath root "big.log")                 ; => octet input stream, "big.log"
+```
+
+- `relative` is walked one segment at a time. `..` may not climb above the root. A symlink is followed only when its target stays under the root. Otherwise `path-escape` (a `path-error`; `path-escape-root`).
+- The last value is the root-relative path of what was reached.
+- Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
+- Writes are atomic and compare-and-swap like `write-bytes :atomic t` (`content-hash-mismatch`, restarts `overwrite` / `use-current`). Missing parents are made. A final in-root link is written through.
+
+| Where | Guarantee |
+|-------|-----------|
+| SBCL, macOS and Linux (local) | Race-free: `openat` + `O_NOFOLLOW` per segment from held directory fds, links read with `readlinkat`, the last directory's path checked (`F_GETPATH`, `/proc/self/fd`), temp file + `renameat` in that directory. Not covered: a directory moved out of the root by another process while the walk holds it. |
+| Other Lisps, Windows (local) | Every symlink on the path is refused, then the plain path call runs (still check-then-use). |
+| Memory, zip | The same rule by path, in-image. |
+
+An absolute link target must spell the root as the kernel reports it (`/private/var/...` on macOS, not `/var/...`); other spellings are refused. A hard link to a file outside the root is not detected; a write replaces the name and leaves the other link alone.
+
 ## Probes follow the final link (0.6.1)
 
 `exists-p`, `file-p`, `directory-p`, `readable-p`, `file-size`, `last-modified` and `stat` follow a symlink at the end of the path, as `stat(2)` does. They answer the same on the local and memory backends (zip archives have no links).
@@ -143,6 +169,8 @@ Symlinks behave as in `os.walk` / pathlib on every backend. `walk` lists a link 
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.16.0:** operations beneath a root: `open-beneath`, `read-bytes-beneath`, `write-bytes-beneath`, `write-text-beneath`, `iterdir-beneath`, `stat-beneath`, condition `path-escape` (#92; see "Beneath a root").
 
 **0.15.1:** a CL pathname and a string name the same path (#95). A pathname's device `NIL` and a parsed string's `:UNSPECIFIC` meant "not relative": `(relative-to-p "/a/b/c" #p"/a/b/")` was `NIL`, so was `(relative-to-p (under root "c") root)` for a pathname `root`. `relative-to`, `relative-to-p` and `same-p` now give the same answer for any mix of string, pathname and path arguments, and `path-pathname` of a path made from a pathname is `EQUAL` to the one made from the string (its device is `:UNSPECIFIC`, `NIL` on ECL; a version `:NEWEST`, as ECL's `#p` has, becomes `NIL`).
 

@@ -68,6 +68,141 @@ file is not replaced: PATH-ERROR. → (values hash written-p resolved)."))
 
 ;;; --- facade -----------------------------------------------------------------
 
+;;; --- logical walk (memory, zip; local without a race-free walk) ------------
+
+(defconstant +beneath-max-links+ 40)
+
+(defun %beneath-join (segments)
+  (format nil "~{~A~^/~}" segments))
+
+(defun %beneath-split (posix)
+  "Segments of the POSIX string, without empty ones and `.`."
+  (remove-if (lambda (s) (or (zerop (length s)) (string= s ".")))
+             (uiop:split-string posix :separator "/")))
+
+(defun %beneath-escape (fs root segments message &rest args)
+  (error 'path-escape :filesystem fs :root root :path (%beneath-join segments)
+                      :message (apply #'format nil message args)))
+
+(defun %beneath-refuses-links-p (fs)
+  "FS has no race-free walk, so every symlink is refused: the local backend
+on Lisps other than SBCL on macOS / Linux, and on Windows."
+  (declare (ignorable fs))
+  #+(and sbcl unix (or darwin linux)) nil
+  #-(and sbcl unix (or darwin linux)) (typep fs 'local-filesystem))
+
+(defun %logical-beneath (fs root segments &key create)
+  "Walk SEGMENTS beneath ROOT by path (see the rule above). CREATE: make
+missing parent directories. → (values pathname resolved exists-p), RESOLVED
+the root-relative string (\".\" for ROOT)."
+  (let* ((real (fs-resolve fs root :strict t))
+         (root-segs (%beneath-split (as-posix (%wrap fs real))))
+         (refuse (%beneath-refuses-links-p fs))
+         (stack '())
+         (todo (copy-list segments))
+         (links 0))
+    (flet ((at (segs)
+             (if segs (fs-join fs real (%beneath-join segs)) real)))
+      (loop
+        (when (null todo)
+          (let ((segs (reverse stack)))
+            (return (values (at segs) (if segs (%beneath-join segs) ".") t))))
+        (let ((seg (pop todo)))
+          (cond
+            ((string= seg "."))
+            ((string= seg "..")
+             (if stack
+                 (pop stack)
+                 (%beneath-escape fs root segments "`..` above the root")))
+            (t
+             (let ((cand (at (reverse (cons seg stack)))))
+               (cond
+                 ((fs-symlink-p fs cand)
+                  (when refuse
+                    (%beneath-escape fs root segments
+                                     "~A is a symlink; symlinks are refused where no race-free walk exists"
+                                     (%beneath-join (reverse (cons seg stack)))))
+                  (when (> (incf links) +beneath-max-links+)
+                    (error 'symlink-loop :filesystem fs :path cand
+                                         :message "too many levels of symbolic links"))
+                  (let* ((target (as-posix (%wrap fs (fs-read-symlink fs cand))))
+                         (tsegs (%beneath-split target)))
+                    (if (and (plusp (length target)) (char= (char target 0) #\/))
+                        (let ((n (length root-segs)))
+                          (unless (and (>= (length tsegs) n)
+                                       (every #'string= root-segs tsegs))
+                            (%beneath-escape fs root segments "the link ~A points outside the root"
+                                             (%beneath-join (reverse (cons seg stack)))))
+                          (setf stack '()
+                                todo (append (nthcdr n tsegs) todo)))
+                        (setf todo (append tsegs todo)))))
+                 ((null todo)
+                  (push seg stack)
+                  (let ((segs (reverse stack)))
+                    (return (values cand (%beneath-join segs) (fs-exists-p fs cand)))))
+                 ((fs-directory-p fs cand) (push seg stack))
+                 ((fs-exists-p fs cand)
+                  (error 'path-error :filesystem fs :path cand :message "not a directory"))
+                 (create
+                  (fs-mkdir fs (fs-parse fs (as-posix (%wrap fs cand)) :directory t)
+                            :parents nil :exist-ok t)
+                  (push seg stack))
+                 (t
+                  (error 'path-not-found :filesystem fs :path cand
+                                         :message "path does not exist")))))))))))
+
+(defun %beneath-kind (fs pathname)
+  "Kind of PATHNAME itself (links not followed)."
+  (cond ((fs-symlink-p fs pathname) :symlink)
+        ((fs-directory-p fs pathname) :directory)
+        ((fs-file-p fs pathname) :file)
+        (t :other)))
+
+(defun %beneath-regular (fs pathname what)
+  "Signal unless PATHNAME is a regular file."
+  (cond ((fs-directory-p fs pathname)
+         (error 'path-error :filesystem fs :path pathname
+                            :message (format nil "is a directory; ~A needs a file" what)))
+        ((not (fs-file-p fs pathname))
+         (error 'path-error :filesystem fs :path pathname
+                            :message "not a regular file (a pipe, socket or device)"))))
+
+(defmethod fs-open-beneath ((fs filesystem) root relative)
+  (multiple-value-bind (pn resolved exists) (%logical-beneath fs root relative)
+    (unless exists
+      (error 'path-not-found :filesystem fs :path pn :message "file does not exist"))
+    (%beneath-regular fs pn "open")
+    (values (fs-open fs pn) resolved)))
+
+(defmethod fs-stat-beneath ((fs filesystem) root relative)
+  (multiple-value-bind (pn resolved exists) (%logical-beneath fs root relative)
+    (unless exists
+      (error 'path-not-found :filesystem fs :path pn :message "path does not exist"))
+    (values (fs-stat fs pn) resolved)))
+
+(defmethod fs-iterdir-beneath ((fs filesystem) root relative)
+  (multiple-value-bind (pn resolved exists) (%logical-beneath fs root relative)
+    (unless exists
+      (error 'path-not-found :filesystem fs :path pn :message "directory does not exist"))
+    (unless (fs-directory-p fs pn)
+      (error 'path-error :filesystem fs :path pn :message "not a directory"))
+    (values (mapcar (lambda (child)
+                      (cons (car (last (%beneath-split (as-posix (%wrap fs child)))))
+                            (%beneath-kind fs child)))
+                    (fs-iterdir fs pn))
+            resolved)))
+
+(defmethod fs-write-atomic-beneath ((fs filesystem) root relative bytes &key expected-hash mode)
+  (multiple-value-bind (pn resolved exists) (%logical-beneath fs root relative :create t)
+    (when (string= resolved ".")
+      (error 'path-error :filesystem fs :path pn :message "is a directory; write needs a file"))
+    (when exists
+      (%beneath-regular fs pn "write"))
+    (multiple-value-bind (p hash written-p)
+        (fs-write-atomic fs pn bytes :expected-hash expected-hash :mode mode)
+      (declare (ignore p))
+      (values hash written-p resolved))))
+
 (defun %beneath-segments (relative)
   "RELATIVE (a string, or a relative PATH or pathname) → its segment strings.
 An absolute RELATIVE signals PATH-ESCAPE."

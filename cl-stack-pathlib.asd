@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.15.1"
+  :version "0.16.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -29,6 +29,7 @@
                (:file "zip")
                (:file "extensions")
                (:file "beneath")
+               (:file "local-beneath")
                (:file "snapshot")
                (:file "journal")
                (:file "clone")
