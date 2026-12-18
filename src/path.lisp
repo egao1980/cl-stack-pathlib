@@ -127,18 +127,19 @@ directory component."
               (when (stringp last) last)))))))
 
 (defun %ensure-directory-pathname (designator)
-  "DESIGNATOR as a directory pathname, as UIOP:ENSURE-DIRECTORY-PATHNAME, but
-a pathname's name.type joins the directory as written: UIOP goes through
-FILE-NAMESTRING, which escapes * ? [ (SBCL) or a leading dot (CCL) (#88)."
-  (let ((name (and (pathnamep designator) (pathname-name designator)))
-        (type (and (pathnamep designator) (pathname-type designator))))
-    (if (and (stringp name) (or (null type) (stringp type) (eq type :unspecific)))
-        (make-pathname :directory (append (or (pathname-directory designator) (list :relative))
-                                          (list (if (stringp type)
-                                                    (format nil "~A.~A" name type)
-                                                    name)))
-                       :name nil :type nil :version nil :defaults designator)
-        (uiop:ensure-directory-pathname designator))))
+  "Move a literal file name into the directory without reparsing it.
+UIOP escapes some names and rejects directories it considers wild."
+  (cond ((not (pathnamep designator))
+         (uiop:ensure-directory-pathname designator))
+        ((and (null (pathname-name designator))
+              (member (pathname-type designator) '(nil :unspecific)))
+         designator)
+        ((and (stringp (pathname-name designator))
+              (typep (pathname-type designator) '(or string null (eql :unspecific))))
+         (make-pathname :directory (append (or (pathname-directory designator) '(:relative))
+                                           (list (%file-namestring* designator)))
+                        :name nil :type nil :version nil :defaults designator))
+        (t (uiop:ensure-directory-pathname designator))))
 
 (defun %logical-parent (pn)
   "Pathlib .parent: containing directory of a file, or parent of a directory."
@@ -259,8 +260,7 @@ Windows drive is RFC 8089 path-absolute: `/C:/Users/foo` (not unix-namestring)."
 
 (defun %parse-posix (string &key directory)
   "Parse STRING as a unix path without collapsing `..`."
-  (let ((pn (%posix-string-to-pathname string :directory directory)))
-    (if directory (%ensure-directory-pathname pn) pn)))
+  (%posix-string-to-pathname string :directory directory))
 
 (defun %collapse-dot-segments (pathname)
   "Pure collapse of `.` / `..`. Relative leading `..` is kept (pathlib / Boost)."
