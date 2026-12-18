@@ -1,12 +1,12 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.16.2"
+  :version "0.17.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("uiop" (:feature :sbcl "sb-posix")
                "compression-protocol" "compression-backend-chipz"
                (:version "encoding-protocol" "0.12.2")
-               (:version "process-protocol" "0.5.0")
+               (:version "process-protocol" "0.12.0")
                ;; SHA-256 (built in, no backend needed) and hex
                (:version "crypto-protocol" "0.6.0")
                ;; per-path locks for compare-and-swap writes
@@ -104,7 +104,8 @@
                (:file "dangling-symlink-test")
                (:file "rescan-timing-test")
                (:file "review-fixes-test")
-               (:file "beneath-test"))
+               (:file "beneath-test")
+               (:file "command-line-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

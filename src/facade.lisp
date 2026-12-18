@@ -437,6 +437,26 @@ dangling or not, is removed itself, never followed (#87)."
             (cons name with-ext)
             with-ext))))
 
+(defun %program-file (name &key base (filesystem *filesystem*) (pathext :default))
+  "The program file NAME names on FILESYSTEM, or NIL: the one candidate test
+   WHICH and RESOLVE-COMMAND-LINE share. NAME is joined onto BASE (a directory
+   path) when BASE is given, else parsed as is. PATHEXT: :DEFAULT (the PATHEXT
+   variable on Windows for local-filesystem, NIL otherwise) or a list of
+   extensions, expanded by %WHICH-NAMES. A candidate passes FILE-P, plus
+   EXECUTABLE-P on local-filesystem. A name the filesystem has no entry for
+   (wildcard characters included) is NIL."
+  (let* ((local-p (typep filesystem 'local-filesystem))
+         (names (%which-names name (if (eq pathext :default)
+                                       (and local-p (%default-pathext))
+                                       pathext))))
+    (dolist (n names)
+      (let ((candidate (if base
+                           (join base n)
+                           (ensure-path n :filesystem filesystem))))
+        (when (and (file-p candidate)
+                   (or (not local-p) (executable-p candidate)))
+          (return candidate))))))
+
 (defun which (name &key path (filesystem *filesystem*) (pathext :default))
   "First PATH entry that contains NAME (shutil.which). PATH is a string
    (`:` / `;` on Windows) or a list of directory designators. On
@@ -451,19 +471,50 @@ dangling or not, is removed itself, never followed (#87)."
                  ((stringp path)
                   (uiop:split-string path :separator (list sep)))
                  ((listp path) path)
-                 (t (error 'path-error :message (format nil "bad PATH ~s" path)))))
-         (local-p (typep filesystem 'local-filesystem))
-         (names (%which-names name (if (eq pathext :default)
-                                       (and local-p (%default-pathext))
-                                       pathext))))
+                 (t (error 'path-error :message (format nil "bad PATH ~s" path))))))
+    (when (eq pathext :default)
+      (setf pathext (and (typep filesystem 'local-filesystem) (%default-pathext))))
     (dolist (dir dirs)
       (unless (or (null dir) (and (stringp dir) (zerop (length dir))))
-        (let ((base (ensure-path dir :filesystem filesystem)))
-          (dolist (n names)
-            (let ((candidate (join base n)))
-              (when (and (file-p candidate)
-                         (or (not local-p) (executable-p candidate)))
-                (return-from which candidate)))))))))
+        (let ((found (%program-file name :base (ensure-path dir :filesystem filesystem)
+                                         :filesystem filesystem :pathext pathext)))
+          (when found (return-from which found)))))))
+
+(defun resolve-command-line (string &key syntax directory
+                                      (filesystem *filesystem*) (pathext :default))
+  "The argv list of the command line STRING. Words come from
+   PROCESS-PROTOCOL:COMMAND-LINE-WORDS (SYNTAX omitted: its default); its
+   TYPE-ERROR and COMMAND-LINE-SYNTAX-ERROR pass through. The program is found
+   the way Windows CreateProcess finds an unquoted path holding spaces: the
+   shortest run of leading unquoted words, as written in STRING, that names a
+   program file by WHICH's test (PATHEXT as in WHICH) becomes argv[0], as
+   written; the texts of the remaining words follow. A relative candidate is
+   looked up under DIRECTORY (default: FILESYSTEM's CWD). A quoted first word,
+   or no candidate found: the word texts. The search never signals."
+  (let* ((words (if syntax
+                    (process-protocol:command-line-words string :syntax syntax)
+                    (process-protocol:command-line-words string)))
+         (texts (mapcar #'process-protocol:command-line-word-text words)))
+    (when (and words
+               (not (process-protocol:command-line-word-quoted-p (first words))))
+      (when (eq pathext :default)
+        (setf pathext (and (typep filesystem 'local-filesystem) (%default-pathext))))
+      (let ((base (ensure-path (or directory (cwd :filesystem filesystem))
+                               :filesystem filesystem :directory t))
+            (start (process-protocol:command-line-word-start (first words))))
+        (loop for k from 0
+              for word in words
+              while (not (process-protocol:command-line-word-quoted-p word))
+              do (let ((text (subseq string start
+                                     (process-protocol:command-line-word-end word))))
+                   (when (%program-file text
+                                        :base (unless (absolute-p
+                                                       (ensure-path text :filesystem filesystem))
+                                                base)
+                                        :filesystem filesystem :pathext pathext)
+                     (return-from resolve-command-line
+                       (cons text (nthcdr (1+ k) texts))))))))
+    texts))
 
 (defun create-symlink (link target)
   (let ((l (ensure-path link)))
