@@ -170,6 +170,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.16.2:** the clone suite depends on `cl-stack-unicode` for its NFC comparison instead of the cl-unicode backend, so it gets ICU where cl-stack-icu has natives, else the Lisp's own tables ([cl-stack#932](https://github.com/egao1980/cl-stack/issues/932)). The main system has no Unicode dependency.
+
 **0.16.0:** operations beneath a root: `open-beneath`, `read-bytes-beneath`, `write-bytes-beneath`, `write-text-beneath`, `iterdir-beneath`, `stat-beneath`, condition `path-escape` (#92; see "Beneath a root").
 
 **0.15.1:** a CL pathname and a string name the same path (#95). A pathname's device `NIL` and a parsed string's `:UNSPECIFIC` meant "not relative": `(relative-to-p "/a/b/c" #p"/a/b/")` was `NIL`, so was `(relative-to-p (under root "c") root)` for a pathname `root`. `relative-to`, `relative-to-p` and `same-p` now give the same answer for any mix of string, pathname and path arguments, and `path-pathname` of a path made from a pathname is `EQUAL` to the one made from the string (its device is `:UNSPECIFIC`, `NIL` on ECL; a version `:NEWEST`, as ECL's `#p` has, becomes `NIL`).

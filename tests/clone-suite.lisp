@@ -836,7 +836,11 @@ plists, NIL when every law holds. Each failure has :STEP and :KIND:
                  (:EDIT, :CLONE, :CLONE-RESCAN, :COPY)
   :corpus        an edit did not do what the script expects (:EDIT)
   :fallback      the cross-volume fallback was not a reported :COPY"
-  (let ((ran '()) (ctx nil))
+  ;; Use the built-in SHA-256 for reproducible snapshot costs. On ABCL the
+  ;; ICU4J dependency selects Ironclad, making each sparse-file scan ~30x slower.
+  (let ((crypto-protocol:*crypto-backend* nil)
+        (ran '())
+        (ctx nil))
     (%call-with-work
      backend directory other-volume
      (lambda (work other)
