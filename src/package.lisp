@@ -371,4 +371,5 @@
    #:stat-beneath
    #:iterdir-beneath
    #:write-bytes-beneath
-   #:write-text-beneath))
+   #:write-text-beneath
+   #:resolve-command-line))
