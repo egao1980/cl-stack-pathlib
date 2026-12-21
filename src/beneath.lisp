@@ -59,12 +59,17 @@ resolved). Missing: PATH-NOT-FOUND."))
 :OTHER; links are not followed), in no particular order, without . and ...
 → (values entries resolved). Not a directory: PATH-ERROR."))
 
-(defgeneric fs-write-atomic-beneath (fs root relative bytes &key expected-hash mode)
+(defgeneric fs-write-atomic-beneath (fs root relative bytes &key expected-hash mode check)
   (:documentation "FS-WRITE-ATOMIC of BYTES to the file RELATIVE reaches
 beneath ROOT (EXPECTED-HASH, MODE, CONTENT-HASH-MISMATCH and its restarts as
 there). Missing parent directories are made beneath ROOT; a final in-root
 link is written through (the link stays). An existing directory or non-regular
-file is not replaced: PATH-ERROR. → (values hash written-p resolved)."))
+file is not replaced: PATH-ERROR. CHECK: NIL, or a function of RESOLVED called
+once after the walk has fixed the target (links followed) and before any
+directory or file is made, outside the compare-and-swap lock; its value is
+ignored; a non-local exit from it leaves the tree unchanged and its condition
+propagates as is. Every method takes and honours CHECK. → (values hash
+written-p resolved)."))
 
 ;;; --- facade -----------------------------------------------------------------
 
@@ -92,14 +97,18 @@ on Lisps other than SBCL on macOS / Linux, and on Windows."
   #-(and sbcl unix (or darwin linux)) (typep fs 'local-filesystem))
 
 (defun %logical-beneath (fs root segments &key create)
-  "Walk SEGMENTS beneath ROOT by path (see the rule above). CREATE: make
-missing parent directories. → (values pathname resolved exists-p), RESOLVED
-the root-relative string (\".\" for ROOT)."
+  "Walk SEGMENTS beneath ROOT by path (see the rule above). CREATE: T makes
+missing parent directories during the walk; :DEFER makes none and returns them
+in PENDING, the directory pathnames to make, parents first (nothing exists
+under a missing directory, so the rest of that walk is lexical). → (values
+pathname resolved exists-p pending), RESOLVED the root-relative string (\".\"
+for ROOT)."
   (mapc #'%beneath-c-name segments)
   (let* ((real (fs-resolve fs root :strict t))
          (root-segs (%beneath-split (as-posix (%wrap fs real))))
          (refuse (%beneath-refuses-links-p fs))
          (stack '())
+         (pending '())                  ; (depth . directory pathname), deepest first
          (todo (copy-list segments))
          (links 0))
     (flet ((at (segs)
@@ -107,13 +116,18 @@ the root-relative string (\".\" for ROOT)."
       (loop
         (when (null todo)
           (let ((segs (reverse stack)))
-            (return (values (at segs) (if segs (%beneath-join segs) ".") t))))
+            (when pending
+              (error 'path-error :filesystem fs :path (at segs)
+                                 :message "is a directory; write needs a file"))
+            (return (values (at segs) (if segs (%beneath-join segs) ".") t nil))))
         (let ((seg (pop todo)))
           (cond
             ((string= seg "."))
             ((string= seg "..")
              (if stack
-                 (pop stack)
+                 (progn
+                   (pop stack)
+                   (setf pending (remove-if (lambda (p) (> (car p) (length stack))) pending)))
                  (%beneath-escape fs root segments "`..` above the root")))
             (t
              (let ((cand (at (reverse (cons seg stack)))))
@@ -135,19 +149,24 @@ the root-relative string (\".\" for ROOT)."
                             (%beneath-escape fs root segments "the link ~A points outside the root"
                                              (%beneath-join (reverse (cons seg stack)))))
                           (setf stack '()
+                                pending '()
                                 todo (append (nthcdr n tsegs) todo)))
                         (setf todo (append tsegs todo)))))
                  ((null todo)
                   (push seg stack)
                   (let ((segs (reverse stack)))
-                    (return (values cand (%beneath-join segs) (fs-exists-p fs cand)))))
+                    (return (values cand (%beneath-join segs)
+                                    (and (null pending) (fs-exists-p fs cand))
+                                    (mapcar #'cdr (reverse pending))))))
                  ((fs-directory-p fs cand) (push seg stack))
                  ((fs-exists-p fs cand)
                   (error 'path-error :filesystem fs :path cand :message "not a directory"))
                  (create
-                  (fs-mkdir fs (fs-parse fs (as-posix (%wrap fs cand)) :directory t)
-                            :parents nil :exist-ok t)
-                  (push seg stack))
+                  (let ((dir (fs-parse fs (as-posix (%wrap fs cand)) :directory t)))
+                    (push seg stack)
+                    (if (eq create :defer)
+                        (push (cons (length stack) dir) pending)
+                        (fs-mkdir fs dir :parents nil :exist-ok t))))
                  (t
                   (error 'path-not-found :filesystem fs :path cand
                                          :message "path does not exist")))))))))))
@@ -193,12 +212,19 @@ the root-relative string (\".\" for ROOT)."
                     (fs-iterdir fs pn))
             resolved)))
 
-(defmethod fs-write-atomic-beneath ((fs filesystem) root relative bytes &key expected-hash mode)
-  (multiple-value-bind (pn resolved exists) (%logical-beneath fs root relative :create t)
+(defmethod fs-write-atomic-beneath ((fs filesystem) root relative bytes
+                                    &key expected-hash mode check)
+  (multiple-value-bind (pn resolved exists pending)
+      (%logical-beneath fs root relative :create (if check :defer t))
     (when (string= resolved ".")
       (error 'path-error :filesystem fs :path pn :message "is a directory; write needs a file"))
     (when exists
       (%beneath-regular fs pn "write"))
+    ;; The target is fixed and nothing is made yet: the check, not wrapped.
+    (when check
+      (funcall check resolved))
+    (dolist (dir pending)
+      (fs-mkdir fs dir :parents nil :exist-ok t))
     (multiple-value-bind (p hash written-p)
         (fs-write-atomic fs pn bytes :expected-hash expected-hash :mode mode)
       (declare (ignore p))
@@ -253,13 +279,18 @@ FS-OPEN-BENEATH. → (values stream resolved)."
 entries resolved)."
   (%beneath-call root (lambda (fs r) (fs-iterdir-beneath fs r (%beneath-segments relative)))))
 
-(defun write-bytes-beneath (root relative bytes &key expected-hash mode)
+(defun write-bytes-beneath (root relative bytes &key expected-hash mode check)
   "Atomic write of BYTES to RELATIVE beneath ROOT, compare-and-swap on
-EXPECTED-HASH; see FS-WRITE-ATOMIC-BENEATH. → (values hash written-p resolved)."
+EXPECTED-HASH; see FS-WRITE-ATOMIC-BENEATH. CHECK: NIL or a function of the
+resolved root-relative string, called once after the walk fixed the target and
+before anything is made or written; a non-local exit from it (a refusal)
+leaves the tree unchanged. → (values hash written-p resolved)."
   (%beneath-call root (lambda (fs r)
                         (fs-write-atomic-beneath fs r (%beneath-segments relative) bytes
-                                                 :expected-hash expected-hash :mode mode))))
+                                                 :expected-hash expected-hash :mode mode
+                                                 :check check))))
 
-(defun write-text-beneath (root relative text &key expected-hash mode)
-  "WRITE-BYTES-BENEATH of TEXT as UTF-8."
-  (write-bytes-beneath root relative (utf8-encode text) :expected-hash expected-hash :mode mode))
+(defun write-text-beneath (root relative text &key expected-hash mode check)
+  "WRITE-BYTES-BENEATH of TEXT as UTF-8 (CHECK passed on)."
+  (write-bytes-beneath root relative (utf8-encode text)
+                       :expected-hash expected-hash :mode mode :check check))

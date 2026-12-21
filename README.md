@@ -150,6 +150,7 @@ Read, write, list and stat a path under a root so that no symlink and no `..` ta
 - The last value is the root-relative path of what was reached.
 - Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
 - Writes are atomic and compare-and-swap like `write-bytes :atomic t` (`content-hash-mismatch`, restarts `overwrite` / `use-current`). Missing parents are made. A final in-root link is written through.
+- `:check fn` on `write-*-beneath` / `fs-write-atomic-beneath`: `fn` gets the resolved root-relative path once the walk has fixed the target, before any directory or file is made and outside the compare-and-swap lock. Signal (or exit non-locally) to refuse: the tree is unchanged. A permission check here sees the file the write will reach.
 
 | Where | Guarantee |
 |-------|-----------|
@@ -169,6 +170,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.18.0:** `write-bytes-beneath`, `write-text-beneath` and `fs-write-atomic-beneath` (every method) take `:check`, a function of the resolved root-relative path called once after the walk has fixed the target (links followed) and before anything is created, missing parent directories included. A non-local exit from it leaves the tree unchanged and its condition propagates; its value is ignored. On the race-free walk a retried walk calls it again only when it reaches a different target. `:check nil` is the 0.17.2 write (#109, for agent-tools#29).
 
 **0.17.2:** a NUL in the root or the relative path of `open-beneath`, `stat-beneath`, `iterdir-beneath` or `write-*-beneath` (and in a segment handed to an `fs-*-beneath` method) signals `path-escape` before any system call. A C string ends at a NUL, so `"..\0"` used to reach the OS as `".."` and `stat-beneath` returned the parent of the root (#102).
 
