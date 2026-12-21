@@ -61,6 +61,30 @@ sub, out-file -> OUTSIDE/secret.txt, out-dir -> OUTSIDE, out-rel ->
              (ok (equal "alpha" (utf8-decode buf)) "OPEN-BENEATH: an octet stream"))
         (close s)))))
 
+;;; #102: a C string ends at a NUL, so "..<NUL>" checked in Lisp reached the
+;;; OS as ".." and stat-beneath returned the parent of ROOT. A NUL anywhere
+;;; signals PATH-ESCAPE before any syscall, on every backend.
+(deftest-parametrize beneath-nul-escapes
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  (with-backend (w kind)
+    (make-tree w '(("root/a.txt" "alpha") ("root/sub/b.txt" "beta")))
+    (let ((root (ensure-directory (join w "root")))
+          (nul (string (code-char 0))))
+      (flet ((rel (&rest parts) (apply #'concatenate 'string parts)))
+        (ok (escape-p (lambda () (stat-beneath root (rel ".." nul))))
+            "stat-beneath ..<NUL> does not reach the parent")
+        (ok (escape-p (lambda () (stat-beneath root (rel "sub/.." nul "/..")))))
+        (ok (escape-p (lambda () (read-bytes-beneath root (rel "a.txt" nul "junk")))))
+        (ok (escape-p (lambda () (open-beneath root (rel ".." nul)))))
+        (ok (escape-p (lambda () (iterdir-beneath root (rel ".." nul)))))
+        (ok (escape-p (lambda () (write-text-beneath root (rel ".." nul) "x"))))
+        (ok (escape-p (lambda () (write-text-beneath root (rel "new" nul ".txt") "x"))))
+        (ok (escape-p (lambda () (let ((fs (path-filesystem root)))
+                                   (fs-stat-beneath fs (fs-absolute fs (path-pathname root)) (list (rel ".." nul))))))
+            "the backend generic refuses a NUL segment too")
+        (ok (not (exists-p (join w "root" "new"))) "nothing was written")
+        (ok (equal "alpha" (utf8-decode (read-bytes-beneath root "a.txt"))))))))
+
 (deftest-parametrize beneath-links
     ((kind) :ids ("local" "memory") (:local) (:memory))
   (with-beneath-tree (root outside kind)

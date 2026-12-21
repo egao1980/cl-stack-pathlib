@@ -95,6 +95,7 @@ on Lisps other than SBCL on macOS / Linux, and on Windows."
   "Walk SEGMENTS beneath ROOT by path (see the rule above). CREATE: make
 missing parent directories. → (values pathname resolved exists-p), RESOLVED
 the root-relative string (\".\" for ROOT)."
+  (mapc #'%beneath-c-name segments)
   (let* ((real (fs-resolve fs root :strict t))
          (root-segs (%beneath-split (as-posix (%wrap fs real))))
          (refuse (%beneath-refuses-links-p fs))
@@ -203,10 +204,18 @@ the root-relative string (\".\" for ROOT)."
       (declare (ignore p))
       (values hash written-p resolved))))
 
+(defun %beneath-c-name (name)
+  "NAME, a segment or path string bound for the OS; signals PATH-ESCAPE if it
+holds a NUL, which a C string would end at (#102): the name checked here must
+be the name the OS sees."
+  (when (find (code-char 0) name)
+    (error 'path-escape :path name :message "a NUL in a path beneath a root"))
+  name)
+
 (defun %beneath-segments (relative)
   "RELATIVE (a string, or a relative PATH or pathname) → its segment strings.
-An absolute RELATIVE signals PATH-ESCAPE."
-  (let ((posix (%designator-posix relative)))
+An absolute RELATIVE, or one holding a NUL, signals PATH-ESCAPE."
+  (let ((posix (%beneath-c-name (%designator-posix relative))))
     (when (and (plusp (length posix)) (char= (char posix 0) #\/))
       (error 'path-escape :path posix :message "an absolute path is not beneath a root"))
     (remove-if (lambda (s) (or (zerop (length s)) (string= s ".")))
@@ -215,6 +224,7 @@ An absolute RELATIVE signals PATH-ESCAPE."
 (defun %beneath-call (root fn)
   (let* ((r (ensure-path root :directory t))
          (fs (path-filesystem r)))
+    (%beneath-c-name (as-posix r))
     (funcall fn fs (fs-absolute fs (path-pathname r)))))
 
 (defun open-beneath (root relative)
