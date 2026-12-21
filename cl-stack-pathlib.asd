@@ -106,6 +106,7 @@
                (:file "rescan-timing-test")
                (:file "review-fixes-test")
                (:file "beneath-test")
+               (:file "beneath-check-test")
                (:file "command-line-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
