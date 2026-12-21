@@ -26,11 +26,12 @@
   (let ((fd (sb-alien:alien-funcall
              (%beneath-libc "openat" sb-alien:int sb-alien:int sb-alien:c-string sb-alien:int
                             &optional sb-alien:unsigned-int)
-             dirfd name (logior flags +beneath-o-cloexec+) mode)))
+             dirfd (%beneath-c-name name) (logior flags +beneath-o-cloexec+) mode)))
     (if (minusp fd) (- (%beneath-errno)) fd)))
 
 (defun %beneath-readlinkat (dirfd name)
   "readlinkat(2): the target string, or minus errno (EINVAL: not a link)."
+  (%beneath-c-name name)
   (let ((buf (make-array 4096 :element-type '(unsigned-byte 8))))
     (sb-sys:with-pinned-objects (buf)
       (let ((n (sb-alien:alien-funcall
@@ -45,12 +46,15 @@
   (if (minusp result) (- (%beneath-errno)) result))
 
 (defun %beneath-mkdirat (dirfd name mode)
+  (%beneath-c-name name)
   (%beneath-call-int
    (sb-alien:alien-funcall
     (%beneath-libc "mkdirat" sb-alien:int sb-alien:int sb-alien:c-string sb-alien:unsigned-int)
     dirfd name mode)))
 
 (defun %beneath-renameat (dirfd from to)
+  (%beneath-c-name from)
+  (%beneath-c-name to)
   (%beneath-call-int
    (sb-alien:alien-funcall
     (%beneath-libc "renameat" sb-alien:int sb-alien:int sb-alien:c-string
@@ -58,6 +62,7 @@
     dirfd from dirfd to)))
 
 (defun %beneath-unlinkat (dirfd name)
+  (%beneath-c-name name)
   (%beneath-call-int
    (sb-alien:alien-funcall
     (%beneath-libc "unlinkat" sb-alien:int sb-alien:int sb-alien:c-string sb-alien:int)

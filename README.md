@@ -170,6 +170,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.17.2:** a NUL in the root or the relative path of `open-beneath`, `stat-beneath`, `iterdir-beneath` or `write-*-beneath` (and in a segment handed to an `fs-*-beneath` method) signals `path-escape` before any system call. A C string ends at a NUL, so `"..\0"` used to reach the OS as `".."` and `stat-beneath` returned the parent of the root (#102).
+
 **0.17.1:** `write-text-beneath` / `write-bytes-beneath` take the existing target's mode with metadata only instead of reading the whole file, and a compare-and-swap write hashes the old content once per check (streamed through the hasher) and reuses that inspection for the write. The `content-hash-mismatch` `overwrite` / `use-current` restarts and mode retention are unchanged; the test suite uses `rove-fixtures` for its backend and umask fixtures.
 
 **0.16.2:** the clone suite depends on `cl-stack-unicode` for its NFC comparison instead of the cl-unicode backend, so it gets ICU where cl-stack-icu has natives, else the Lisp's own tables ([cl-stack#932](https://github.com/egao1980/cl-stack/issues/932)). The main system has no Unicode dependency.
