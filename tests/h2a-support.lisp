@@ -5,26 +5,35 @@
 ;;; paths returned by walk / grep share the prefix) or /work on a new
 ;;; memory filesystem. *FILESYSTEM* is bound to that backend.
 
-(defun call-with-backend (kind fn)
-  (ecase kind
-    (:memory
-     (let ((fs (make-memory-filesystem)))
-       (with-filesystem (fs)
-         (mkdir "/work" :parents t)
-         (funcall fn (ensure-path "/work" :directory t)))))
-    (:local
-     (let ((dir (uiop:ensure-directory-pathname
-                 (merge-pathnames (format nil "cl-stack-pathlib-h2a-~36R" (random (expt 36 8)))
-                                  (uiop:temporary-directory)))))
-       (ensure-directories-exist dir)
-       (unwind-protect
-            (with-filesystem (cl-stack-pathlib::*local-filesystem*)
-              (funcall fn (ensure-path (truename dir) :directory t)))
-         (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore))))))
+(deffixture memory-backend ()
+  "An empty /work directory on a fresh memory filesystem."
+  (let* ((fs (make-memory-filesystem))
+         (*filesystem* fs))
+    (mkdir "/work" :parents t)
+    (yield (ensure-path "/work" :directory t))))
+
+(deffixture local-backend ()
+  "An empty temporary directory on the local filesystem, deleted afterwards."
+  (let ((dir (uiop:ensure-directory-pathname
+              (merge-pathnames (format nil "cl-stack-pathlib-h2a-~36R" (random (expt 36 8)))
+                               (uiop:temporary-directory)))))
+    (ensure-directories-exist dir)
+    (yield (let ((*filesystem* (local-filesystem)))
+             (ensure-path (truename dir) :directory t)))
+    (uiop:delete-directory-tree dir :validate t :if-does-not-exist :ignore)))
 
 (defmacro with-backend ((root kind) &body body)
-  "Run BODY with ROOT bound to an empty directory PATH on backend KIND."
-  `(call-with-backend ,kind (lambda (,root) ,@body)))
+  "Run BODY with ROOT bound to an empty directory PATH on backend KIND and
+*FILESYSTEM* to that backend's filesystem."
+  `(ecase ,kind
+     (:memory
+      (with-fixture (,root memory-backend)
+        (let ((*filesystem* (path-filesystem ,root)))
+          ,@body)))
+     (:local
+      (with-fixture (,root local-backend)
+        (let ((*filesystem* (path-filesystem ,root)))
+          ,@body)))))
 
 (defun octets (&rest items)
   "Octet vector from integers, strings (UTF-8) and octet vectors."

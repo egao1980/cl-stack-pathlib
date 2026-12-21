@@ -1536,7 +1536,8 @@ included), so atomic writes go through links."
          (target (%local-write-target fs (fs-absolute fs pn))))
     (when (fs-directory-p fs target)
       (error 'path-error :filesystem fs :path pn :message "target is a directory"))
-    (flet ((write-it ()
+    (flet ((write-it (&optional inspected)
+             (declare (ignore inspected))
              (ensure-directories-exist target)
              ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
              ;; an existing file's mode is kept (mkstemp), then chmod to that mode

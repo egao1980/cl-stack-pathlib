@@ -44,21 +44,24 @@ locked write on a held stripe goes straight through.")
 
 (defun %cas-write (fs pathname lock-name expected-hash current-hash-fn write-fn)
   "Compare-and-swap gate for FS-WRITE-ATOMIC. Under the path lock of
-LOCK-NAME: with EXPECTED-HASH NIL call WRITE-FN; otherwise compare it with
-(FUNCALL CURRENT-HASH-FN) (a digest, or NIL when the file is missing; :ABSENT
-expects NIL) and call WRITE-FN on a match. On mismatch the lock is released
-and CONTENT-HASH-MISMATCH is signalled with restarts OVERWRITE (call WRITE-FN
-under the lock) and USE-CURRENT. Returns (values written-p current-hash)."
+LOCK-NAME: with EXPECTED-HASH NIL call WRITE-FN with no argument; otherwise
+compare it with (FUNCALL CURRENT-HASH-FN) (a digest, or NIL when the file is
+missing; :ABSENT expects NIL) and on a match call WRITE-FN with the second
+value of CURRENT-HASH-FN (an inspection the check already made, if any). On
+mismatch the lock is released and CONTENT-HASH-MISMATCH is signalled with
+restarts OVERWRITE (call WRITE-FN with no argument under the lock) and
+USE-CURRENT. Returns (values written-p current-hash)."
   (check-type expected-hash (or null string (eql :absent)))
   (multiple-value-bind (written actual)
       (%with-path-lock (lock-name)
         (if (null expected-hash)
             (progn (funcall write-fn) (values t nil))
-            (let ((actual (funcall current-hash-fn)))
+            (multiple-value-bind (actual inspected)
+                (funcall current-hash-fn)
               (if (if (eq expected-hash :absent)
                       (null actual)
                       (equal actual expected-hash))
-                  (progn (funcall write-fn) (values t actual))
+                  (progn (funcall write-fn inspected) (values t actual))
                   (values nil actual)))))
     (if written
         (values t actual)

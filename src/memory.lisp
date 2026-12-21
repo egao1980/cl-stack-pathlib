@@ -521,7 +521,8 @@ named under PATHNAME as given."
         (%cas-write fs abs key expected-hash
                     (lambda ()
                       (and (%mem-file-entry fs key) (fs-content-hash fs key)))
-                    (lambda ()
+                    (lambda (&optional inspected)
+                      (declare (ignore inspected))
                       (fs-mkdir fs (fs-parent fs (fs-parse fs key)) :parents t :exist-ok t)
                       (setf (gethash key root) (list :file vec (get-universal-time)))))
       (if written
