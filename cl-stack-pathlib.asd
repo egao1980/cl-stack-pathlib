@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.17.0"
+  :version "0.17.1"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -54,7 +54,8 @@
 
 (defsystem "cl-stack-pathlib/tests"
   :depends-on ("cl-stack-pathlib" "cl-stack-pathlib/journal-suite"
-               "cl-stack-pathlib/clone-suite" "rove" (:version "concurrency-protocol" "0.1.0"))
+               "cl-stack-pathlib/clone-suite" "rove" "rove-fixtures"
+               (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")

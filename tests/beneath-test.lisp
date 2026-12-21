@@ -145,6 +145,91 @@ sub, out-file -> OUTSIDE/secret.txt, out-dir -> OUTSIDE, out-rel ->
                (sort (mapcar #'car (iterdir-beneath root ".")) #'string<))
         "no temp file is left behind")))
 
+(deftest beneath-write-hashes-target-once-for-cas
+  (if (not (links-followed-p :local))
+      (skip "needs the local beneath walk (SBCL on macOS/Linux)")
+      (with-backend (root :local)
+        (let ((p (join root "f.txt"))
+              (hashed '()))
+          (flet ((record-hash (thunk)
+                   (let ((cl-stack-pathlib::*beneath-hash-hook*
+                           (lambda () (push t hashed))))
+                     (funcall thunk)))
+                 (hash-count () (length hashed)))
+            (write-text p "old")
+            (when (unix-modes-p)
+              (fs-chmod (path-filesystem p) (path-pathname p) #o640))
+            (testing "a mode-only write reads no target content and keeps the mode"
+              (record-hash (lambda () (write-text-beneath root "f.txt" "new")))
+              (ok (zerop (hash-count)))
+              (ok (string= "new" (read-text p)))
+              (when (unix-modes-p)
+                (ok (= #o640 (file-stat-mode (stat p))))))
+            (testing "an explicit mode needs no hash either"
+              (setf hashed '())
+              (record-hash (lambda () (write-text-beneath root "f.txt" "moded" :mode #o600)))
+              (ok (zerop (hash-count)))
+              (ok (string= "moded" (read-text p)))
+              (when (unix-modes-p)
+                (ok (= #o600 (file-stat-mode (stat p))))))
+            (when (unix-modes-p)
+              (fs-chmod (path-filesystem p) (path-pathname p) #o640))
+            (let ((moded-hash (octets-hash (utf8-encode "moded")))
+                  (cas-hash (octets-hash (utf8-encode "cas"))))
+              (testing "a matching CAS hashes once and keeps the mode"
+                (setf hashed '())
+                (record-hash (lambda ()
+                               (write-text-beneath root "f.txt" "cas"
+                                                   :expected-hash moded-hash)))
+                (ok (= 1 (hash-count)) "one read for the check, none again for the mode")
+                (ok (string= "cas" (read-text p)))
+                (when (unix-modes-p)
+                  (ok (= #o640 (file-stat-mode (stat p))))))
+              (testing "a mismatch hashes once per check, writes nothing, restarts stay"
+                (setf hashed '())
+                (let ((c (record-hash
+                          (lambda ()
+                            (handler-case
+                                (progn (write-text-beneath root "f.txt" "mine"
+                                                           :expected-hash moded-hash)
+                                  nil)
+                              (content-hash-mismatch (c) c))))))
+                  (ok (typep c 'content-hash-mismatch))
+                  (when c
+                    (ok (string= moded-hash (content-hash-mismatch-expected c)))
+                    (ok (string= cas-hash (content-hash-mismatch-actual c)))))
+                (ok (= 1 (hash-count)))
+                (ok (string= "cas" (read-text p))))
+              (testing "USE-CURRENT writes nothing and returns the current hash"
+                (setf hashed '())
+                (multiple-value-bind (hash written-p)
+                    (record-hash
+                     (lambda ()
+                       (handler-bind ((content-hash-mismatch #'invoke-use-current))
+                         (write-text-beneath root "f.txt" "mine"
+                                             :expected-hash moded-hash))))
+                  (ok (string= cas-hash hash))
+                  (ok (null written-p)))
+                (ok (= 1 (hash-count)))
+                (ok (string= "cas" (read-text p))))
+              (testing "OVERWRITE writes, taking the mode without reading the target"
+                (when (unix-modes-p)
+                  (fs-chmod (path-filesystem p) (path-pathname p) #o604))
+                (setf hashed '())
+                (multiple-value-bind (hash written-p resolved)
+                    (record-hash
+                     (lambda ()
+                       (handler-bind ((content-hash-mismatch #'invoke-overwrite))
+                         (write-text-beneath root "f.txt" "mine"
+                                             :expected-hash moded-hash))))
+                  (ok (string= (octets-hash (utf8-encode "mine")) hash))
+                  (ok written-p)
+                  (ok (string= "f.txt" resolved)))
+                (ok (= 1 (hash-count)) "checked once; the overwrite mode reuses no read")
+                (ok (string= "mine" (read-text p)))
+                (when (unix-modes-p)
+                  (ok (= #o604 (file-stat-mode (stat p))))))))))))
+
 (deftest beneath-refuses-special-files
   (if (uiop:os-windows-p)
       (skip "no FIFOs on Windows")

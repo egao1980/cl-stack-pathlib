@@ -212,26 +212,33 @@ when FN returns; FN's values are returned."
       (error 'symlink-loop :filesystem fs :path given
                            :message "the path kept changing under the walk"))))
 
-(defun %beneath-open-final (fs dirfd name resolved)
+(defun %beneath-open-final (fs dirfd name resolved &key missing-ok)
   "fd of the regular file NAME in DIRFD (O_NOFOLLOW, O_NONBLOCK cleared after
-the check) and its stat. A link there now: throw a retry."
+the check) and its stat. A link there now: throw a retry. With MISSING-OK,
+return NIL when NAME does not exist."
   (let ((fd (%beneath-openat dirfd name (logior sb-posix:o-rdonly sb-posix:o-nofollow
                                                 sb-posix:o-nonblock))))
     (cond ((= (- fd) sb-posix:eloop) (throw '%beneath-retry :retry))
-          ((minusp fd) (%beneath-fail fs resolved "open" (- fd))))
-    (let ((stat (sb-posix:fstat fd)))
-      (case (%beneath-kind-of-mode (sb-posix:stat-mode stat))
-        (:file
-         (sb-posix:fcntl fd sb-posix:f-setfl
-                         (logandc2 (sb-posix:fcntl fd sb-posix:f-getfl) sb-posix:o-nonblock))
-         (values fd stat))
-        (:directory
-         (%beneath-close fd)
-         (error 'path-error :filesystem fs :path resolved :message "is a directory"))
-        (t
-         (%beneath-close fd)
-         (error 'path-error :filesystem fs :path resolved
-                            :message "not a regular file (a pipe, socket or device)"))))))
+          ((= (- fd) sb-posix:enoent)
+           (if missing-ok
+               nil
+               (%beneath-fail fs resolved "open" sb-posix:enoent)))
+          ((minusp fd) (%beneath-fail fs resolved "open" (- fd)))
+          (t
+           (let ((stat (sb-posix:fstat fd)))
+             (case (%beneath-kind-of-mode (sb-posix:stat-mode stat))
+               (:file
+                (sb-posix:fcntl fd sb-posix:f-setfl
+                                (logandc2 (sb-posix:fcntl fd sb-posix:f-getfl)
+                                          sb-posix:o-nonblock))
+                (values fd stat))
+               (:directory
+                (%beneath-close fd)
+                (error 'path-error :filesystem fs :path resolved :message "is a directory"))
+               (t
+                (%beneath-close fd)
+                (error 'path-error :filesystem fs :path resolved
+                                   :message "not a regular file (a pipe, socket or device)"))))))))
 
 (defun %beneath-input-stream (fd)
   (sb-sys:make-fd-stream fd :input t :element-type '(unsigned-byte 8)
@@ -325,15 +332,55 @@ the check) and its stat. A link there now: throw a retry."
             (%beneath-libc "closedir" sb-alien:int sb-sys:system-area-pointer) dir)))))
    :final-directory t))
 
-(defun %beneath-read-fd (fd)
-  "All octets of FD (closed after)."
+(defun %beneath-regular-mode (fs resolved stat)
+  "Permission bits of STAT, a regular file; a link retries, anything else
+signals a PATH-ERROR."
+  (case (%beneath-kind-of-mode (sb-posix:stat-mode stat))
+    (:file (logand (sb-posix:stat-mode stat) #o7777))
+    (:symlink (throw '%beneath-retry :retry))
+    (:directory
+     (error 'path-error :filesystem fs :path resolved :message "is a directory"))
+    (t
+     (error 'path-error :filesystem fs :path resolved
+                        :message "not a regular file (a pipe, socket or device)"))))
+(defun %beneath-target-mode (fs dirfd name resolved)
+  "Permission bits of the regular file NAME in DIRFD, or NIL when missing.
+Never reads its contents; a file that cannot be opened is lstat(2)ed by the
+directory's own path (metadata only)."
+  (let ((fd (%beneath-openat dirfd name (logior sb-posix:o-rdonly
+                                                sb-posix:o-nofollow
+                                                sb-posix:o-nonblock))))
+    (cond ((= (- fd) sb-posix:eloop) (throw '%beneath-retry :retry))
+          ((= (- fd) sb-posix:enoent) nil)
+          ((minusp fd)
+           (let ((dir (%beneath-fd-path dirfd)))
+             (unless dir (%beneath-fail fs resolved "open" (- fd)))
+             (let ((stat (handler-case
+                             (sb-posix:lstat (format nil "~A/~A" dir name))
+                           (sb-posix:syscall-error (e)
+                             (if (= (sb-posix:syscall-errno e) sb-posix:enoent)
+                                 (return-from %beneath-target-mode nil)
+                                 (%beneath-fail fs resolved "stat"
+                                                (sb-posix:syscall-errno e)))))))
+               (%beneath-regular-mode fs resolved stat))))
+          (t
+           (unwind-protect
+                (let ((stat (sb-posix:fstat fd)))
+                  (%beneath-regular-mode fs resolved stat))
+             (%beneath-close fd))))))
+(defvar *beneath-hash-hook* nil
+  "Internal test hook: called with no arguments each time the beneath atomic
+write reads an existing target to hash it for compare-and-swap.")
+(defun %beneath-hash-fd (fd)
+  "SHA-256 content hash of all octets of FD (closed after)."
   (with-open-stream (s (%beneath-input-stream fd))
-    (let ((out (make-array 0 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
+    (let ((state (%sha256-init))
           (buf (make-array 65536 :element-type '(unsigned-byte 8))))
+      (when *beneath-hash-hook* (funcall *beneath-hash-hook*))
       (loop for n = (read-sequence buf s)
             while (plusp n)
-            do (loop for i below n do (vector-push-extend (aref buf i) out)))
-      (coerce out '(simple-array (unsigned-byte 8) (*))))))
+            do (%sha256-update state buf :end n))
+      (%sha256-final state))))
 
 (defmethod fs-write-atomic-beneath ((fs local-filesystem) root relative bytes &key expected-hash mode)
   (check-type mode (or null (integer 0)))
@@ -344,45 +391,41 @@ the check) and its stat. A link there now: throw a retry."
        (unless name
          (error 'path-error :filesystem fs :path resolved :message "is a directory; write needs a file"))
        (let ((pn (fs-join fs root resolved)))
-         (labels ((current ()
-                    ;; (values hash mode) of the file there now, NIL when missing.
-                    (let ((fd (%beneath-openat dirfd name (logior sb-posix:o-rdonly
-                                                                  sb-posix:o-nofollow
-                                                                  sb-posix:o-nonblock))))
-                      (if (= (- fd) sb-posix:enoent)
-                          nil
-                          (progn
-                            (when (>= fd 0) (%beneath-close fd))
-                            (multiple-value-bind (ffd stat) (%beneath-open-final fs dirfd name resolved)
-                              (values (octets-hash (%beneath-read-fd ffd))
-                                      (logand (sb-posix:stat-mode stat) #o7777)))))))
-                  (write-it ()
-                    (let* ((keep (multiple-value-bind (hash current-mode) (current)
-                                   (declare (ignore hash))
-                                   (and (null mode) current-mode)))
-                           (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
-                           (tmp (format nil ".~A.~(~8,'0x~).tmp" name (%temp-random #x100000000)))
-                           (fd (%beneath-openat dirfd tmp (logior sb-posix:o-creat sb-posix:o-excl
-                                                                  sb-posix:o-wronly sb-posix:o-nofollow)
-                                                create-mode))
-                           (done nil))
-                      (when (minusp fd) (%beneath-fail fs resolved "create a temp file" (- fd)))
-                      (unwind-protect
-                           (progn
-                             (when keep (sb-posix:fchmod fd keep))
-                             (with-open-stream (s (sb-sys:make-fd-stream fd :output t
-                                                                            :element-type '(unsigned-byte 8)
-                                                                            :buffering :full
-                                                                            :auto-close t))
-                               (write-sequence vec s)
-                               (finish-output s))
-                             (let ((r (%beneath-renameat dirfd tmp name)))
-                               (when (minusp r) (%beneath-fail fs resolved "renameat" (- r))))
-                             (setf done t))
-                        (unless done (%beneath-unlinkat dirfd tmp))))))
+         (flet ((inspect-target ()
+                  ;; (values hash mode) of the file there now, NIL when missing.
+                  (multiple-value-bind (fd stat)
+                      (%beneath-open-final fs dirfd name resolved :missing-ok t)
+                    (when fd
+                      (let ((existing-mode (logand (sb-posix:stat-mode stat) #o7777)))
+                        (values (%beneath-hash-fd fd) existing-mode)))))
+                (write-it (&optional inspected-mode inspected-p)
+                  (let* ((current-mode (if inspected-p
+                                           inspected-mode
+                                           (%beneath-target-mode fs dirfd name resolved)))
+                         (keep (and (null mode) current-mode))
+                         (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
+                         (tmp (format nil ".~A.~(~8,'0x~).tmp" name (%temp-random #x100000000)))
+                         (fd (%beneath-openat dirfd tmp (logior sb-posix:o-creat sb-posix:o-excl
+                                                                sb-posix:o-wronly sb-posix:o-nofollow)
+                                              create-mode))
+                         (done nil))
+                    (when (minusp fd) (%beneath-fail fs resolved "create a temp file" (- fd)))
+                    (unwind-protect
+                         (progn
+                           (when keep (sb-posix:fchmod fd keep))
+                           (with-open-stream (s (sb-sys:make-fd-stream fd :output t
+                                                                          :element-type '(unsigned-byte 8)
+                                                                          :buffering :full
+                                                                          :auto-close t))
+                             (write-sequence vec s)
+                             (finish-output s))
+                           (let ((r (%beneath-renameat dirfd tmp name)))
+                             (when (minusp r) (%beneath-fail fs resolved "renameat" (- r))))
+                           (setf done t))
+                      (unless done (%beneath-unlinkat dirfd tmp))))))
            (multiple-value-bind (written current)
                (%cas-write fs pn (namestring pn) expected-hash
-                           (lambda () (values (current)))
+                           #'inspect-target
                            #'write-it)
              (values (if written (octets-hash vec) current) written resolved)))))
      :create t)))
