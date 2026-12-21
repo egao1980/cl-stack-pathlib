@@ -113,15 +113,19 @@
   (and (>= (length list) (length prefix))
        (every #'string= prefix list)))
 
-(defun %call-beneath (fs root segments fn &key final-directory create)
+(defun %call-beneath (fs root segments fn &key final-directory create before)
   "Walk SEGMENTS beneath ROOT through held directory fds and call FN with
 (dirfd name resolved): DIRFD the directory that holds the last segment, NAME
 that segment (NIL when the walk ends on a directory: always with
 FINAL-DIRECTORY, which opens the last segment as a directory too), RESOLVED
 the root-relative string. A final segment that is a link is followed first;
 FN opens NAME with O_NOFOLLOW and throws %BENEATH-RETRY when a link appeared
-there since. CREATE makes missing directories (mkdirat). The fds are closed
-when FN returns; FN's values are returned."
+there since. CREATE T makes missing directories (mkdirat) during the walk;
+CREATE :DEFER makes none while walking: a missing directory is an entry with
+no fd, below which the walk is lexical. BEFORE: NIL or a function of (name
+resolved) called once the target is fixed, before any deferred directory is
+made (mkdirat, then openat O_NOFOLLOW from the held fds) and before FN. The
+fds are closed when FN returns; FN's values are returned."
   (let ((given (%beneath-join segments)))
     (flet ((escape (message &rest args)
              (error 'path-escape :filesystem fs :root root :path given
@@ -142,10 +146,13 @@ when FN returns; FN's values are returned."
                                                      (%beneath-split
                                                       (or (%beneath-fd-path root-fd)
                                                           (uiop:native-namestring (truename root))))))
+                                        ;; (segment . fd), deepest first; fd NIL: a deferred
+                                        ;; missing directory (only ever on top of the stack).
                                         (stack '())
                                         (todo (copy-list segments))
                                         (links 0))
-                                   (labels ((cur () (if stack (cdar stack) root-fd))
+                                   (labels ((cur () (or (cdr (find-if #'cdr stack)) root-fd))
+                                            (pending-p () (and stack (null (cdar stack))))
                                             (resolved (&optional name)
                                               (let ((segs (append (reverse (mapcar #'car stack))
                                                                   (and name (list name)))))
@@ -155,6 +162,35 @@ when FN returns; FN's values are returned."
                                                 (when (and p (not (%beneath-prefix-p
                                                                    root-segs (%beneath-split p))))
                                                   (escape "~A moved out of the root" (resolved)))))
+                                            (materialise ()
+                                              ;; Shallowest first: (CUR) is always the parent made or held.
+                                              (dolist (entry (reverse stack))
+                                                (unless (cdr entry)
+                                                  (let ((r (%beneath-mkdirat (cur) (car entry) #o777)))
+                                                    (when (and (minusp r) (/= (- r) sb-posix:eexist))
+                                                      (%beneath-fail fs (resolved) "mkdirat" (- r))))
+                                                  (let ((fd (%beneath-openat (cur) (car entry)
+                                                                             (logior sb-posix:o-rdonly
+                                                                                     sb-posix:o-directory
+                                                                                     sb-posix:o-nofollow))))
+                                                    (cond
+                                                      ((>= fd 0)
+                                                       (push fd fds)
+                                                       (setf (cdr entry) fd))
+                                                      ;; A link, a file or a removal raced in after
+                                                      ;; BEFORE: walk again from scratch.
+                                                      ((member (- fd) (list sb-posix:eloop sb-posix:enotdir
+                                                                            sb-posix:enoent))
+                                                       (throw '%beneath-retry :retry))
+                                                      (t (%beneath-fail fs (resolved) "open" (- fd))))))))
+                                            (finish (name)
+                                              (verify)
+                                              (let ((resolved (resolved name)))
+                                                (when before
+                                                  (funcall before name resolved)
+                                                  (materialise)
+                                                  (verify))
+                                                (funcall fn (cur) name resolved)))
                                             (splice (seg target)
                                               (when (> (incf links) +beneath-max-links+)
                                                 (error 'symlink-loop :filesystem fs :path given
@@ -171,8 +207,7 @@ when FN returns; FN's values are returned."
                                                       (t (setf todo (append tsegs todo)))))))
                                      (loop
                                        (when (null todo)
-                                         (verify)
-                                         (return (funcall fn (cur) nil (resolved))))
+                                         (return (finish nil)))
                                        (let ((seg (pop todo)))
                                          (cond
                                            ((string= seg "."))
@@ -180,13 +215,16 @@ when FN returns; FN's values are returned."
                                             (if stack
                                                 (pop stack)
                                                 (escape "`..` above the root")))
+                                           ((pending-p)
+                                            ;; Under a missing directory nothing exists: lexical.
+                                            (if (and (null todo) (not final-directory))
+                                                (return (finish seg))
+                                                (push (cons seg nil) stack)))
                                            ((and (null todo) (not final-directory))
                                             (let ((target (%beneath-readlinkat (cur) seg)))
                                               (if (stringp target)
                                                   (splice seg target)
-                                                  (progn
-                                                    (verify)
-                                                    (return (funcall fn (cur) seg (resolved seg)))))))
+                                                  (return (finish seg)))))
                                            (t
                                             (let ((fd (%beneath-openat (cur) seg
                                                                        (logior sb-posix:o-rdonly
@@ -196,11 +234,13 @@ when FN returns; FN's values are returned."
                                                 ((>= fd 0)
                                                  (push fd fds)
                                                  (push (cons seg fd) stack))
+                                                ((and (= (- fd) sb-posix:enoent) (eq create :defer))
+                                                 (push (cons seg nil) stack))
                                                 ((and (= (- fd) sb-posix:enoent) create)
-                                                  (let ((r (%beneath-mkdirat (cur) seg #o777)))
-                                                    (when (and (minusp r) (/= (- r) sb-posix:eexist))
-                                                      (%beneath-fail fs (resolved seg) "mkdirat" (- r))))
-                                                  (push seg todo))
+                                                 (let ((r (%beneath-mkdirat (cur) seg #o777)))
+                                                   (when (and (minusp r) (/= (- r) sb-posix:eexist))
+                                                     (%beneath-fail fs (resolved seg) "mkdirat" (- r))))
+                                                 (push seg todo))
                                                 ((= (- fd) sb-posix:enoent)
                                                  (%beneath-fail fs (resolved seg) "open" sb-posix:enoent))
                                                 ((member (- fd) (list sb-posix:eloop sb-posix:enotdir))
@@ -387,9 +427,11 @@ write reads an existing target to hash it for compare-and-swap.")
             do (%sha256-update state buf :end n))
       (%sha256-final state))))
 
-(defmethod fs-write-atomic-beneath ((fs local-filesystem) root relative bytes &key expected-hash mode)
+(defmethod fs-write-atomic-beneath ((fs local-filesystem) root relative bytes
+                                    &key expected-hash mode check)
   (check-type mode (or null (integer 0)))
-  (let ((vec (%coerce-octets bytes)))
+  (let ((vec (%coerce-octets bytes))
+        (checked nil))                  ; the last RESOLVED the check returned on
     (%call-beneath
      fs root relative
      (lambda (dirfd name resolved)
@@ -433,6 +475,17 @@ write reads an existing target to hash it for compare-and-swap.")
                            #'inspect-target
                            #'write-it)
              (values (if written (octets-hash vec) current) written resolved)))))
-     :create t)))
+     :create (if check :defer t)
+     ;; Called by the walk once the target is fixed, before any directory is
+     ;; made and before FN, so outside %CAS-WRITE's lock. A retried walk (a
+     ;; link raced in) calls CHECK again only for a different target.
+     :before (and check
+                  (lambda (name resolved)
+                    (unless name
+                      (error 'path-error :filesystem fs :path resolved
+                                         :message "is a directory; write needs a file"))
+                    (unless (equal resolved checked)
+                      (funcall check resolved)
+                      (setf checked resolved)))))))
 
 ) ; progn

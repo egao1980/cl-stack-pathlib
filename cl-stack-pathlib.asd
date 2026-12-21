@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.17.2"
+  :version "0.18.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -106,6 +106,7 @@
                (:file "rescan-timing-test")
                (:file "review-fixes-test")
                (:file "beneath-test")
+               (:file "beneath-check-test")
                (:file "command-line-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
