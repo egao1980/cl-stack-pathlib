@@ -317,10 +317,12 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
 (defun rglob (designator pattern &key ignore)
   (glob designator pattern :recursive t :ignore ignore))
 
-(defun walk (designator &key (top-down t) (follow-symlinks nil) ignore)
-  "IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-WALK)."
-  (let ((p (ensure-path designator))
-        (fs (path-filesystem (ensure-path designator))))
+(defun walk (designator &key (top-down t) (follow-symlinks nil) ignore limit)
+  "IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-WALK). LIMIT: stop after at
+most LIMIT listed files and directories, breadth-first; a cut directory is not
+descended."
+  (let* ((p (ensure-path designator))
+         (fs (path-filesystem p)))
     (mapcar (lambda (triple)
               (destructuring-bind (dir files dirs) triple
                 (list (%wrap fs dir)
@@ -328,7 +330,7 @@ IGNORE: NIL, an IGNORE-MATCHER or :AUTO (see FS-GLOB)."
                       (mapcar (lambda (d) (%wrap fs d)) dirs))))
             (fs-walk fs (path-pathname p) :top-down top-down
                                           :follow-symlinks follow-symlinks
-                                          :ignore ignore))))
+                                          :ignore ignore :limit limit))))
 
 (defun mkdir (designator &key (parents t) (exist-ok t))
   (with-path-restarts

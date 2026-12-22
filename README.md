@@ -73,6 +73,7 @@ Pure Lisp, no extra dependencies. Portable defaults on `filesystem` (memory and 
 
 ;; .gitignore / .ignore semantics (gitignore(5); verified against git)
 (walk "." :ignore :auto)                      ; ignored dirs are pruned, .git (dir or file) always
+(walk "/tmp" :limit 10000)                    ; bounded breadth-first walk: at most N listed entries
 (rglob "." "*.lisp" :ignore (parse-ignore "build/"))
 (grep "." "defun" :include "*.lisp" :max-results 50)   ; → (values matches truncated-p)
 ```
@@ -170,6 +171,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.19.0:** `walk` and `fs-walk` take `:limit N`: stop after at most N listed files and directories, walking breadth-first. A directory whose entries exceed the remaining budget is cut to fit and not descended, so a large tree costs only the listed entries (#59). `:limit 0` returns NIL; without `:limit` the walk is unchanged (depth-first, `:top-down` / bottom-up).
 
 **0.18.0:** `write-bytes-beneath`, `write-text-beneath` and `fs-write-atomic-beneath` (every method) take `:check`, a function of the resolved root-relative path called once after the walk has fixed the target (links followed) and before anything is created, missing parent directories included. A non-local exit from it leaves the tree unchanged and its condition propagates; its value is ignored. On the race-free walk a retried walk calls it again only when it reaches a different target. `:check nil` is the 0.17.2 write (#109, for agent-tools#29).
 

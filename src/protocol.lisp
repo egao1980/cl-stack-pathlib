@@ -84,13 +84,16 @@ spelled; directory symlinks are listed, never descended. IGNORE is NIL, an
 IGNORE-MATCHER (patterns relative to PATHNAME) or :AUTO (read .gitignore and
 .ignore files found under PATHNAME); ignored entries are dropped and ignored
 directories are not descended."))
-(defgeneric fs-walk (fs pathname &key top-down follow-symlinks ignore)
+(defgeneric fs-walk (fs pathname &key top-down follow-symlinks ignore limit)
   (:documentation "List of (dir files dirs) triples under PATHNAME. A symlink
 is listed in DIRS when it leads to a directory, otherwise in FILES; a directory
 symlink is walked only when FOLLOW-SYMLINKS is true (default NIL), and never
 when it leads back to a directory being walked. IGNORE as
 for FS-GLOB: ignored files are left out of FILES, ignored directories are left
-out of DIRS and not walked."))
+out of DIRS and not walked. LIMIT, when non-NIL, is a non-negative integer: stop
+after at most LIMIT listed files and directories, walking breadth-first and
+cutting the last directory to fit (its omitted entries and directories are not
+listed or descended)."))
 
 (defgeneric fs-mkdir (fs pathname &key parents exist-ok))
 (defgeneric fs-rmdir (fs pathname))

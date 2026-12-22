@@ -78,26 +78,76 @@ Now fnmatch, as FS-GLOB."
   (let ((real (ignore-errors (fs-resolve fs pathname :strict nil))))
     (string-right-trim "/" (%pathname-as-posix (or real pathname)))))
 
-(defun %walk-tree (fs root children &key (top-down t) follow-symlinks ignored-p)
+(defun %walk-tree-limited (fs root children &key (top-down t) follow-symlinks
+                                              ignored-p limit)
+  "Breadth-first bounded walk for %WALK-TREE with LIMIT entries. At most LIMIT
+files and directories are listed across the returned triples; a directory
+whose entries exceed the remaining budget is cut to fit and not descended
+past the cut."
+  (check-type limit (integer 0 *))
+  (if (<= limit 0)
+      nil
+      (let ((out '())
+            (remaining limit)
+            (level (list (list root (when follow-symlinks
+                                      (list (%real-key fs root)))))))
+        (loop while (and level (plusp remaining))
+              do (let ((next '()))
+                   (dolist (item level)
+                     (when (plusp remaining)
+                       (destructuring-bind (dir ancestors) item
+                         (multiple-value-bind (files dirs) (funcall children dir)
+                           (when ignored-p
+                             (setf files (remove-if (lambda (f) (funcall ignored-p f nil))
+                                                    files)
+                                   dirs (remove-if (lambda (d) (funcall ignored-p d t))
+                                                   dirs)))
+                           (let* ((files (subseq files 0 (min (length files) remaining)))
+                                  (left (- remaining (length files)))
+                                  (dirs (subseq dirs 0 (min (length dirs) left))))
+                             (decf remaining (+ (length files) (length dirs)))
+                             (when top-down (push (list dir files dirs) out))
+                             (when (plusp remaining)
+                               (dolist (d dirs)
+                                 (cond ((not follow-symlinks)
+                                        (unless (fs-symlink-p fs d)
+                                          (push (list d nil) next)))
+                                       (t (let ((real (%real-key fs d)))
+                                            (unless (member real ancestors
+                                                            :test #'string=)
+                                              (push (list d (cons real ancestors))
+                                                    next)))))))
+                             (unless top-down (push (list dir files dirs) out)))))))
+                   (setf level (nreverse next))))
+        (if top-down (nreverse out) out))))
+
+(defun %walk-tree (fs root children &key (top-down t) follow-symlinks ignored-p limit)
   "(dir files dirs) triples under ROOT. CHILDREN is a function of a directory
 returning (values files dirs) of its entries; IGNORED-P is NIL or a function
-(pathname directory-p)."
-  (let ((out '()))
-    (labels ((walk* (dir ancestors)
-               (multiple-value-bind (files dirs) (funcall children dir)
-                 (when ignored-p
-                   (setf files (remove-if (lambda (f) (funcall ignored-p f nil)) files)
-                         dirs (remove-if (lambda (d) (funcall ignored-p d t)) dirs)))
-                 (when top-down (push (list dir files dirs) out))
-                 (dolist (d dirs)
-                   (cond ((not follow-symlinks)
-                          (unless (fs-symlink-p fs d) (walk* d nil)))
-                         (t (let ((real (%real-key fs d)))
-                              (unless (member real ancestors :test #'string=)
-                                (walk* d (cons real ancestors)))))))
-                 (unless top-down (push (list dir files dirs) out)))))
-      (walk* root (when follow-symlinks (list (%real-key fs root))))
-      (nreverse out))))
+(pathname directory-p). With LIMIT (a non-negative integer), stop after at
+most LIMIT listed files and directories, walking breadth-first; a cut
+directory is not descended and the result has at most LIMIT entries. Without
+LIMIT the whole tree is walked depth-first in TOP-DOWN / bottom-up order."
+  (if limit
+      (%walk-tree-limited fs root children :top-down top-down
+                                           :follow-symlinks follow-symlinks
+                                           :ignored-p ignored-p :limit limit)
+      (let ((out '()))
+        (labels ((walk* (dir ancestors)
+                   (multiple-value-bind (files dirs) (funcall children dir)
+                     (when ignored-p
+                       (setf files (remove-if (lambda (f) (funcall ignored-p f nil)) files)
+                             dirs (remove-if (lambda (d) (funcall ignored-p d t)) dirs)))
+                     (when top-down (push (list dir files dirs) out))
+                     (dolist (d dirs)
+                       (cond ((not follow-symlinks)
+                              (unless (fs-symlink-p fs d) (walk* d nil)))
+                             (t (let ((real (%real-key fs d)))
+                                  (unless (member real ancestors :test #'string=)
+                                    (walk* d (cons real ancestors)))))))
+                     (unless top-down (push (list dir files dirs) out)))))
+          (walk* root (when follow-symlinks (list (%real-key fs root))))
+          (nreverse out)))))
 
 ;;; --- glob ------------------------------------------------------------------------
 

@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.18.0"
+  :version "0.19.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -88,6 +88,7 @@
                (:file "utf8-test")
                (:file "glob-test")
                (:file "symlink-walk-test")
+               (:file "walk-limit-test")
                (:file "final-link-test")
                (:file "legacy-glob-test")
                (:file "symlink-p-test")

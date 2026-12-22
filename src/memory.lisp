@@ -245,7 +245,7 @@ named under PATHNAME as given."
              (memory-fs-root fs))
     (nreverse out)))
 
-(defmethod fs-walk ((fs memory-filesystem) pathname &key (top-down t) follow-symlinks ignore)
+(defmethod fs-walk ((fs memory-filesystem) pathname &key (top-down t) follow-symlinks ignore limit)
   (let ((root (fs-absolute fs pathname)))
     (%walk-tree fs root
                 (lambda (dir)
@@ -259,7 +259,8 @@ named under PATHNAME as given."
                           (push e files)))
                     (values (nreverse files) (nreverse dirs))))
                 :top-down top-down :follow-symlinks follow-symlinks
-                :ignored-p (%ignore-predicate fs root ignore))))
+                :ignored-p (%ignore-predicate fs root ignore)
+                :limit limit)))
 
 (defmethod fs-mkdir ((fs memory-filesystem) pathname &key (parents t) (exist-ok t))
   (let* ((abs (%ensure-directory-pathname (fs-absolute fs pathname)))
