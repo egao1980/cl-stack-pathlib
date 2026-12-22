@@ -128,19 +128,41 @@ after the last one written."
 
 #+(or sbcl ecl ccl abcl)
 (progn
-  (defclass %octet-output-stream (#+sbcl sb-gray:fundamental-binary-output-stream
+  ;; CCL's default Gray CLOSE only queries OPEN-STREAM-P, which defaults
+  ;; to true. Supply the state for both kinds of output stream.
+  #+ccl
+  (defclass %output-state ()
+    ((open-p :initform t :accessor %output-open-p)))
+
+  #+ccl
+  (defmethod open-stream-p ((s %output-state))
+    (%output-open-p s))
+
+  #+ccl
+  (defmethod close ((s %output-state) &key abort)
+    (declare (ignore abort))
+    (shiftf (%output-open-p s) nil))
+
+  (defclass %octet-output-stream (#+ccl %output-state
+                                  #+sbcl sb-gray:fundamental-binary-output-stream
                                   #+ecl gray:fundamental-binary-output-stream
                                   #+ccl ccl:fundamental-binary-output-stream
                                   #+abcl gray-streams:fundamental-binary-output-stream)
     ((writer :initarg :writer :reader %output-stream-writer))
     (:documentation "Binary output stream passing each written octet vector to WRITER."))
 
-  (defclass %character-output-stream (#+sbcl sb-gray:fundamental-character-output-stream
+  (defclass %character-output-stream (#+ccl %output-state
+                                      #+sbcl sb-gray:fundamental-character-output-stream
                                       #+ecl gray:fundamental-character-output-stream
                                       #+ccl ccl:fundamental-character-output-stream
                                       #+abcl gray-streams:fundamental-character-output-stream)
     ((writer :initarg :writer :reader %output-stream-writer))
     (:documentation "Character output stream encoding UTF-8 octets and passing them to WRITER."))
+
+  ;; All scalar and bulk output methods obtain the writer here.
+  (defmethod %output-stream-writer :before (stream)
+    (unless (open-stream-p stream)
+      (error 'stream-error :stream stream)))
 
   (defmethod #+sbcl sb-gray:stream-write-byte #+ecl gray:stream-write-byte
     #+ccl ccl:stream-write-byte #+abcl gray-streams:stream-write-byte

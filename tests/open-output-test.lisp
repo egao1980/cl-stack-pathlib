@@ -66,6 +66,40 @@
       (ok (equalp (octets "ok")
                   (fs-read-bytes (path-filesystem missing) (path-pathname missing)))))))
 
+(deftest-parametrize open-output-dangling-link
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  (if (and (eq kind :local) (uiop:os-windows-p))
+      (skip "local symlinks need Unix")
+      (with-backend (root kind)
+        (let ((link (join root "link")) (target (join root "missing")))
+          (create-symlink link "missing")
+          (dolist (mode '(:append :supersede))
+            (ok (signals (with-open-path (s link :direction :output :if-exists mode
+                                                 :if-does-not-exist :error)
+                           (write-byte 42 s))
+                         'path-not-found))
+            (ok (symlink-p link))
+            (ok (not (exists-p target))))
+          (with-open-path (s link :direction :output :if-exists :append
+                                  :if-does-not-exist :create)
+            (write-byte 42 s))
+          (ok (equalp #(42) (read-bytes target)))))))
+
+(deftest closed-memory-output-refuses-writes
+  (with-backend (root :memory)
+    (let* ((p (join root "closed"))
+           (out (open-path p :direction :output)))
+      (write-byte 65 out)
+      (close out)
+      (ok (not (open-stream-p out)))
+      (ok (signals (write-byte 42 out) 'stream-error))
+      (ok (signals (write-sequence (octets "bad") out) 'stream-error))
+      (let ((chars (open-path p :direction :output :element-type 'character :if-exists :append)))
+        (close chars)
+        (ok (signals (write-char #\x chars) 'stream-error))
+        (ok (signals (write-string "bad" chars) 'stream-error)))
+      (ok (equalp #(65) (read-bytes p))))))
+
 (deftest-parametrize open-output-character-utf8
     ((kind) :ids ("local" "memory") (:local) (:memory))
   (with-backend (root kind)
