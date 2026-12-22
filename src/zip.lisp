@@ -332,7 +332,7 @@ and a % without two hex digits is kept literally."
              (zip-filesystem-entries fs))
     (nreverse out)))
 
-(defmethod fs-walk ((fs zip-filesystem) pathname &key (top-down t) follow-symlinks ignore)
+(defmethod fs-walk ((fs zip-filesystem) pathname &key (top-down t) follow-symlinks ignore limit)
   (let ((root (fs-absolute fs pathname)))
     (%walk-tree fs root
                 (lambda (dir)
@@ -340,7 +340,8 @@ and a % without two hex digits is kept literally."
                     (values (remove-if-not (lambda (p) (fs-file-p fs p)) entries)
                             (remove-if-not (lambda (p) (fs-directory-p fs p)) entries))))
                 :top-down top-down :follow-symlinks follow-symlinks
-                :ignored-p (%ignore-predicate fs root ignore))))
+                :ignored-p (%ignore-predicate fs root ignore)
+                :limit limit)))
 
 (defmethod fs-mkdir ((fs zip-filesystem) pathname &key parents exist-ok)
   (declare (ignore parents exist-ok))

@@ -611,7 +611,7 @@ symlinks to directories included."
       (error 'path-not-found :filesystem fs :path dir))
     (append (%local-files dir) (%local-subdirectories dir))))
 
-(defmethod fs-walk ((fs local-filesystem) pathname &key (top-down t) (follow-symlinks nil) ignore)
+(defmethod fs-walk ((fs local-filesystem) pathname &key (top-down t) (follow-symlinks nil) ignore limit)
   (let ((root (%ensure-directory-pathname (fs-absolute fs pathname))))
     (%walk-tree fs root
                 (lambda (dir)
@@ -619,7 +619,8 @@ symlinks to directories included."
                     (values (ignore-errors (%local-files dir))
                             (ignore-errors (%local-subdirectories dir)))))
                 :top-down top-down :follow-symlinks follow-symlinks
-                :ignored-p (%ignore-predicate fs root ignore))))
+                :ignored-p (%ignore-predicate fs root ignore)
+                :limit limit)))
 
 #+abcl
 (defun %abcl-mkdir (namestring mode)
