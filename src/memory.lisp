@@ -530,12 +530,44 @@ named under PATHNAME as given."
           (values abs (octets-hash vec) t)
           (values abs current nil)))))
 
-(defmethod fs-open ((fs memory-filesystem) pathname &key (direction :input) (element-type '(unsigned-byte 8)))
-  ;; Entries are replaced, never mutated in place, so the stored vector is a
-  ;; stable snapshot for the stream: no copy.
-  (let* ((kind (%check-open-args fs pathname direction element-type))
-         (abs (fs-absolute fs pathname))
-         (ent (%mem-file-entry fs (%mem-follow-symlink fs (%mem-key fs abs)))))
-    (unless ent
+(defun %mem-open-output (fs pathname kind if-exists if-does-not-exist)
+  "Open PATHNAME on FS for output, creating or truncating as IF-EXISTS says."
+  (let* ((abs (fs-absolute fs pathname))
+         (key (%mem-key fs abs))
+         (raw (gethash key (memory-fs-root fs)))
+         (target-key (%mem-follow-symlink fs key))
+         (ent (gethash target-key (memory-fs-root fs)))
+         (present (not (null raw))))
+    (when (eq ent :dir)
+      (error 'path-error :filesystem fs :path abs :message "is a directory"))
+    (when (and present (eq if-exists :error))
+      (error 'path-exists-error :filesystem fs :path abs))
+    (when (and (not present) (eq if-does-not-exist :error))
       (error 'path-not-found :filesystem fs :path abs :message "file does not exist"))
-    (%octets-input-stream fs abs (second ent) kind)))
+    (unless present
+      (let ((parent (fs-parent fs abs)))
+        (when (and parent (not (%pathname-root-p parent))
+                   (not (fs-directory-p fs parent)))
+          (%restart-create-parents fs abs))))
+    (let ((write-pn (fs-parse fs target-key))
+          (empty (make-array 0 :element-type '(unsigned-byte 8))))
+      (cond ((and (eq if-exists :append) ent))
+            ((eq if-exists :append)
+             (fs-write-bytes fs write-pn empty :append t))
+            (t (fs-write-bytes fs write-pn empty :append nil)))
+      (%make-output-stream fs abs kind
+                           (lambda (bytes)
+                             (fs-write-bytes fs write-pn bytes :append t))))))
+
+(defmethod fs-open ((fs memory-filesystem) pathname
+                    &key (direction :input) (element-type '(unsigned-byte 8))
+                      (if-exists :error) (if-does-not-exist :create))
+  (let ((kind (%check-open-args fs pathname direction element-type
+                                if-exists if-does-not-exist)))
+    (if (eq direction :output)
+        (%mem-open-output fs pathname kind if-exists if-does-not-exist)
+        (let* ((abs (fs-absolute fs pathname))
+               (ent (%mem-file-entry fs (%mem-follow-symlink fs (%mem-key fs abs)))))
+          (unless ent
+            (error 'path-not-found :filesystem fs :path abs :message "file does not exist"))
+          (%octets-input-stream fs abs (second ent) kind)))))

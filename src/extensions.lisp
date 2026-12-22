@@ -60,10 +60,19 @@ final LF does not start an extra empty line."
           (values (subseq lines s (max s e))
                   (and end (> n end) t))))))
 
-(defun %check-open-args (fs pathname direction element-type)
+(defun %check-open-args (fs pathname direction element-type
+                         &optional (if-exists :error) (if-does-not-exist :create))
   "→ :OCTETS or :CHARACTERS for FS-OPEN, or signal UNSUPPORTED-OPERATION."
-  (cond ((not (eq direction :input))
+  (cond ((not (member direction '(:input :output)))
          (%unsupported fs (format nil "FS-OPEN :DIRECTION ~S" direction) pathname))
+        ((and (eq direction :output)
+              (not (member if-exists '(:append :supersede :error))))
+         (%unsupported fs (format nil "FS-OPEN :IF-EXISTS ~S" if-exists) pathname))
+        ((and (eq direction :output)
+              (not (member if-does-not-exist '(:create :error))))
+         (%unsupported fs (format nil "FS-OPEN :IF-DOES-NOT-EXIST ~S"
+                                  if-does-not-exist)
+                       pathname))
         ((subtypep element-type 'character) :characters)
         ((and (subtypep element-type '(unsigned-byte 8))
               (subtypep '(unsigned-byte 8) element-type))
@@ -117,6 +126,66 @@ after the last one written."
     ((s %octet-input-stream))
     '(unsigned-byte 8)))
 
+#+(or sbcl ecl ccl abcl)
+(progn
+  (defclass %octet-output-stream (#+sbcl sb-gray:fundamental-binary-output-stream
+                                  #+ecl gray:fundamental-binary-output-stream
+                                  #+ccl ccl:fundamental-binary-output-stream
+                                  #+abcl gray-streams:fundamental-binary-output-stream)
+    ((writer :initarg :writer :reader %output-stream-writer))
+    (:documentation "Binary output stream passing each written octet vector to WRITER."))
+
+  (defclass %character-output-stream (#+sbcl sb-gray:fundamental-character-output-stream
+                                      #+ecl gray:fundamental-character-output-stream
+                                      #+ccl ccl:fundamental-character-output-stream
+                                      #+abcl gray-streams:fundamental-character-output-stream)
+    ((writer :initarg :writer :reader %output-stream-writer))
+    (:documentation "Character output stream encoding UTF-8 octets and passing them to WRITER."))
+
+  (defmethod #+sbcl sb-gray:stream-write-byte #+ecl gray:stream-write-byte
+    #+ccl ccl:stream-write-byte #+abcl gray-streams:stream-write-byte
+    ((s %octet-output-stream) byte)
+    (funcall (%output-stream-writer s)
+             (make-array 1 :element-type '(unsigned-byte 8) :initial-element byte))
+    byte)
+
+  (defun %octet-output-write (s sequence start end)
+    (let* ((end (or end (length sequence)))
+           (bytes (%coerce-octets (subseq sequence start end))))
+      (funcall (%output-stream-writer s) bytes)
+      sequence))
+
+  #-ccl
+  (defmethod #+sbcl sb-gray:stream-write-sequence #+ecl gray:stream-write-sequence
+    #+abcl gray-streams:stream-write-sequence
+    ((s %octet-output-stream) sequence &optional (start 0) end)
+    (%octet-output-write s sequence start end))
+
+  #+ccl
+  (defmethod ccl:stream-write-vector ((s %octet-output-stream) sequence start end)
+    (%octet-output-write s sequence start end))
+
+  (defmethod #+sbcl sb-gray:stream-write-char #+ecl gray:stream-write-char
+    #+ccl ccl:stream-write-char #+abcl gray-streams:stream-write-char
+    ((s %character-output-stream) char)
+    (funcall (%output-stream-writer s) (utf8-encode (string char)))
+    char)
+
+  (defmethod #+sbcl sb-gray:stream-write-string #+ecl gray:stream-write-string
+    #+ccl ccl:stream-write-string #+abcl gray-streams:stream-write-string
+    ((s %character-output-stream) string &optional (start 0) end)
+    (let ((end (or end (length string))))
+      (funcall (%output-stream-writer s) (utf8-encode string :start start :end end))
+      string))
+
+  (defmethod #+(or sbcl ccl abcl) stream-element-type #+ecl gray:stream-element-type
+    ((s %octet-output-stream))
+    '(unsigned-byte 8))
+
+  (defmethod #+(or sbcl ccl abcl) stream-element-type #+ecl gray:stream-element-type
+    ((s %character-output-stream))
+    'character))
+
 (defun %make-octet-input-stream (fs pathname octets)
   #+(or sbcl ecl ccl abcl)
   (progn fs pathname (make-instance '%octet-input-stream :octets octets))
@@ -128,6 +197,17 @@ after the last one written."
   (ecase kind
     (:characters (make-string-input-stream (utf8-decode octets)))
     (:octets (%make-octet-input-stream fs pathname octets))))
+
+(defun %make-output-stream (fs pathname kind writer)
+  "Output stream of KIND (:OCTETS or :CHARACTERS) passing UTF-8 octets to WRITER."
+  #+(or sbcl ecl ccl abcl)
+  (progn fs pathname
+    (make-instance (ecase kind
+                     (:octets '%octet-output-stream)
+                     (:characters '%character-output-stream))
+                   :writer writer))
+  #-(or sbcl ecl ccl abcl)
+  (progn writer (%unsupported fs "FS-OPEN :DIRECTION :OUTPUT (needs Gray streams)" pathname)))
 
 ;;; --- portable defaults -----------------------------------------------------
 
@@ -145,9 +225,14 @@ after the last one written."
   (%select-lines (%split-lines (utf8-decode (fs-read-bytes fs pathname)))
                  start end))
 
-(defmethod fs-open ((fs filesystem) pathname &key (direction :input) (element-type '(unsigned-byte 8)))
-  (let ((kind (%check-open-args fs pathname direction element-type)))
-    (%octets-input-stream fs pathname (fs-read-bytes fs pathname) kind)))
+(defmethod fs-open ((fs filesystem) pathname
+                    &key (direction :input) (element-type '(unsigned-byte 8))
+                      (if-exists :error) (if-does-not-exist :create))
+  (let ((kind (%check-open-args fs pathname direction element-type
+                                if-exists if-does-not-exist)))
+    (if (eq direction :output)
+        (%unsupported fs "FS-OPEN :DIRECTION :OUTPUT" pathname)
+        (%octets-input-stream fs pathname (fs-read-bytes fs pathname) kind))))
 
 (defmethod fs-content-hash ((fs filesystem) pathname)
   (when (fs-directory-p fs pathname)
@@ -264,10 +349,14 @@ or invalid UTF-8 content."
   (let ((p (ensure-path designator)))
     (fs-read-lines (path-filesystem p) (path-pathname p) :start start :end end)))
 
-(defun open-path (designator &key (direction :input) (element-type '(unsigned-byte 8)))
+(defun open-path (designator &key (direction :input)
+                               (element-type '(unsigned-byte 8))
+                               (if-exists :error)
+                               (if-does-not-exist :create))
   (let ((p (ensure-path designator)))
     (fs-open (path-filesystem p) (path-pathname p)
-             :direction direction :element-type element-type)))
+             :direction direction :element-type element-type
+             :if-exists if-exists :if-does-not-exist if-does-not-exist)))
 
 (defmacro with-open-path ((var designator &rest keys) &body body)
   "Bind VAR to (OPEN-PATH DESIGNATOR . KEYS); close it on unwind."
