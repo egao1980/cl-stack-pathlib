@@ -1520,27 +1520,36 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
                         :if-does-not-exist nil))
            (%local-not-found fs pn)))
       (:output
-       (handler-case
-           (ecase kind
-             (:octets
-              (%open-octets pn :output :if-exists if-exists
-                            :if-does-not-exist if-does-not-exist))
-             (:characters
-              (open pn :direction :output :element-type 'character
-                       :external-format :utf-8
-                       :if-exists if-exists
-                       :if-does-not-exist if-does-not-exist)))
-         (file-error (e)
-           (let ((parent (fs-parent fs pn)))
-             (cond ((not (or (null parent) (fs-directory-p fs parent)))
-                    (%restart-create-parents fs pn))
-                   ((and (eq if-exists :error) (%local-present-p fs pn))
-                    (error 'path-exists-error :filesystem fs :path pn :cause e))
-                   ((and (eq if-does-not-exist :error) (not (fs-exists-p fs pn)))
-                    (error 'path-not-found :filesystem fs :path pn :cause e
-                                           :message "file does not exist"))
-                   (t (error 'path-error :filesystem fs :path pn :cause e
-                                         :message "cannot open for writing"))))))))))
+       ;; SBCL on Windows refuses :if-exists :supersede with
+       ;; :if-does-not-exist :error on an existing file; decide from the
+       ;; state first and open with :create, mapping failures below.
+       (let ((present (%local-present-p fs pn)))
+         (cond ((and present (eq if-exists :error))
+                (error 'path-exists-error :filesystem fs :path pn))
+               ((and (not present) (eq if-does-not-exist :error))
+                (error 'path-not-found :filesystem fs :path pn
+                                       :message "file does not exist")))
+         (handler-case
+             (ecase kind
+               (:octets
+                (%open-octets pn :output :if-exists if-exists
+                              :if-does-not-exist :create))
+               (:characters
+                (open pn :direction :output :element-type 'character
+                         :external-format :utf-8
+                         :if-exists if-exists
+                         :if-does-not-exist :create)))
+           (file-error (e)
+             (let ((parent (fs-parent fs pn)))
+               (cond ((not (or (null parent) (fs-directory-p fs parent)))
+                      (%restart-create-parents fs pn))
+                     ((and (eq if-exists :error) (%local-present-p fs pn))
+                      (error 'path-exists-error :filesystem fs :path pn :cause e))
+                     ((and (eq if-does-not-exist :error) (not (fs-exists-p fs pn)))
+                      (error 'path-not-found :filesystem fs :path pn :cause e
+                                             :message "file does not exist"))
+                     (t (error 'path-error :filesystem fs :path pn :cause e
+                                           :message "cannot open for writing")))))))))))
 
 (defun %atomic-temp-name (target)
   (format nil ".~A.~(~8,'0x~).tmp" (%entry-name target) (%temp-random #x100000000)))
