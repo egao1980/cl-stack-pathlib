@@ -59,6 +59,9 @@ Pure Lisp, no extra dependencies. Portable defaults on `filesystem` (memory and 
 (read-range "big.bin" 1024 2048)              ; octets [START, END)
 (read-lines "src/x.lisp" :start 10 :end 20)   ; → (values lines more-p), 1-based
 (with-open-path (in "a.txt" :element-type 'character) (read-line in))
+(with-open-path (out "log.bin" :direction :output
+                     :if-exists :append :if-does-not-exist :create)
+  (write-sequence octets out))                ; long-lived append stream (local, memory)
 
 (content-hash "a.txt")                        ; "sha256:…" (SHA-256 via crypto-protocol)
 (octets-hash #(97 98 99))
@@ -79,6 +82,8 @@ Pure Lisp, no extra dependencies. Portable defaults on `filesystem` (memory and 
 ```
 
 `grep` takes a literal string or a function `line → start | NIL`; `:regex t` goes through the hook `fs-grep-matcher`, which refuses by default (pathlib has no regex engine). Zip is read-only: `fs-write-atomic` signals `unsupported-operation`.
+
+`fs-open` / `open-path` open `:direction :input` (default) or `:output`, for octets (default) or UTF-8 characters. Output takes `:if-exists` `:append` / `:supersede` / `:error` and `:if-does-not-exist` `:create` / `:error` (CL defaults `:error` and `:create`); local uses `cl:open`, memory a Gray stream writing through `fs-write-bytes`, other backends signal `unsupported-operation`.
 
 ## Snapshots and areas (0.5.0, R4a)
 
@@ -171,6 +176,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.20.0:** `fs-open` / `open-path` support `:direction :output` with `:if-exists` `:append` / `:supersede` / `:error` and `:if-does-not-exist` `:create` / `:error`, for octets and UTF-8 characters, on local and memory filesystems (#45). A long-lived append stream no longer opens and closes the file per write; memory uses a Gray stream writing through `fs-write-bytes`, so subclasses can inject failures. Existing files with `:if-exists :error` signal `path-exists-error`; missing ones with `:if-does-not-exist :error` signal `path-not-found`. Other backends keep signalling `unsupported-operation`.
 
 **0.19.0:** `walk` and `fs-walk` take `:limit N`: stop after at most N listed files and directories, walking breadth-first. A directory whose entries exceed the remaining budget is cut to fit and not descended, so a large tree costs only the listed entries (#59). `:limit 0` returns NIL; without `:limit` the walk is unchanged (depth-first, `:top-down` / bottom-up).
 

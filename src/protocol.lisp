@@ -136,11 +136,13 @@ LF; one trailing CR per line is removed; a final LF does not start an extra
 empty line. Returns (values lines more-p), MORE-P true when lines exist after
 END."))
 
-(defgeneric fs-open (fs pathname &key direction element-type)
-  (:documentation "Open PATHNAME for streaming reads. DIRECTION must be :INPUT
-(anything else signals UNSUPPORTED-OPERATION). ELEMENT-TYPE is
-'(UNSIGNED-BYTE 8) (default) or 'CHARACTER (UTF-8). The caller closes the
-stream; prefer WITH-OPEN-PATH."))
+(defgeneric fs-open (fs pathname
+                     &key direction element-type if-exists if-does-not-exist)
+  (:documentation "Open PATHNAME as a stream. DIRECTION is :INPUT (default) or
+:OUTPUT. ELEMENT-TYPE is '(UNSIGNED-BYTE 8) (default) or 'CHARACTER (UTF-8).
+For :OUTPUT, IF-EXISTS is :APPEND, :SUPERSEDE (default :ERROR) and
+IF-DOES-NOT-EXIST is :CREATE or :ERROR (default :CREATE), as for CL:OPEN.
+The caller closes the stream; prefer WITH-OPEN-PATH."))
 
 (defgeneric fs-content-hash (fs pathname)
   (:documentation "Digest string of the file content, same format as

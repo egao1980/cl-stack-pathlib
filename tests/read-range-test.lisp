@@ -91,7 +91,6 @@
       (let ((s (fs-open (path-filesystem p) (path-pathname p))))
         (unwind-protect (ok (= (read-byte s) (char-code #\f)))
           (close s)))
-      (ok (signals (open-path p :direction :output) 'unsupported-operation))
       (ok (signals (open-path (join root "missing")) 'path-not-found)))))
 
 (deftest ranged-reads-zip

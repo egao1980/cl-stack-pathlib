@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.19.0"
+  :version "0.20.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -75,6 +75,7 @@
                (:file "h2a-support")
                (:file "hash-test")
                (:file "read-range-test")
+               (:file "open-output-test")
                (:file "atomic-write-test")
                (:file "cas-race-test")
                (:file "ignore-test")
