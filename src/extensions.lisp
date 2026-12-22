@@ -142,6 +142,11 @@ after the last one written."
     ((writer :initarg :writer :reader %output-stream-writer))
     (:documentation "Character output stream encoding UTF-8 octets and passing them to WRITER."))
 
+  ;; All scalar and bulk output methods obtain the writer here.
+  (defmethod %output-stream-writer :before (stream)
+    (unless (open-stream-p stream)
+      (error 'stream-error :stream stream)))
+
   (defmethod #+sbcl sb-gray:stream-write-byte #+ecl gray:stream-write-byte
     #+ccl ccl:stream-write-byte #+abcl gray-streams:stream-write-byte
     ((s %octet-output-stream) byte)

@@ -542,7 +542,7 @@ named under PATHNAME as given."
       (error 'path-error :filesystem fs :path abs :message "is a directory"))
     (when (and present (eq if-exists :error))
       (error 'path-exists-error :filesystem fs :path abs))
-    (when (and (not present) (eq if-does-not-exist :error))
+    (when (and (null ent) (eq if-does-not-exist :error))
       (error 'path-not-found :filesystem fs :path abs :message "file does not exist"))
     (unless present
       (let ((parent (fs-parent fs abs)))

@@ -177,6 +177,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.20.1** fixes output through dangling links with `:if-does-not-exist :error` (#113). Closed memory streams reject further writes (#114).
+
 **0.20.0:** `fs-open` / `open-path` support `:direction :output` with `:if-exists` `:append` / `:supersede` / `:error` and `:if-does-not-exist` `:create` / `:error`, for octets and UTF-8 characters, on local and memory filesystems (#45). A long-lived append stream no longer opens and closes the file per write; memory uses a Gray stream writing through `fs-write-bytes`, so subclasses can inject failures. Existing files with `:if-exists :error` signal `path-exists-error`; missing ones with `:if-does-not-exist :error` signal `path-not-found`. Other backends keep signalling `unsupported-operation`.
 
 **0.19.0:** `walk` and `fs-walk` take `:limit N`: stop after at most N listed files and directories, walking breadth-first. A directory whose entries exceed the remaining budget is cut to fit and not descended, so a large tree costs only the listed entries (#59). `:limit 0` returns NIL; without `:limit` the walk is unchanged (depth-first, `:top-down` / bottom-up).

@@ -1526,7 +1526,7 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
        (let ((present (%local-present-p fs pn)))
          (cond ((and present (eq if-exists :error))
                 (error 'path-exists-error :filesystem fs :path pn))
-               ((and (not present) (eq if-does-not-exist :error))
+               ((and (eq if-does-not-exist :error) (not (fs-exists-p fs pn)))
                 (error 'path-not-found :filesystem fs :path pn
                                        :message "file does not exist")))
          (handler-case
