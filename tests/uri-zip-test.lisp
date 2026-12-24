@@ -144,13 +144,14 @@
 (deftest zip-uri-non-ascii-archive-round-trip
   "#118: the archive half of a zip: URI is UTF-8 percent-encoding."
   (clear-zip-filesystem-cache)
-  (with-backend (root :local)
-    (let* ((name (concatenate 'string "caf" (string (code-char #xE9)) " 1!.zip"))
-           (zip (path-pathname (join root name))))
-      (write-zip-file zip '(("x.txt" "ok")))
+  (with-temp-directory (dir)
+    (let ((zip (path-pathname
+                (join dir (concatenate 'string "caf" (string (code-char #xE9)) " 1!.zip")))))
       (unwind-protect
-           (let ((uri (as-uri (zip-path zip "/x.txt"))))
-             (ok (search "caf%C3%A9%201%21.zip!/x.txt" uri) uri)
-             (clear-zip-filesystem-cache)
-             (ok (string= (read-text uri) "ok")))
+           (progn
+             (write-zip-file zip '(("x.txt" "ok")))
+             (let ((uri (as-uri (zip-path zip "/x.txt"))))
+               (ok (search "caf%C3%A9%201%21.zip!/x.txt" uri) uri)
+               (clear-zip-filesystem-cache)
+               (ok (string= (read-text uri) "ok"))))
         (clear-zip-filesystem-cache)))))

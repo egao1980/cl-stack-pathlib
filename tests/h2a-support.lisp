@@ -41,7 +41,7 @@
     (dolist (it items (coerce out '(simple-array (unsigned-byte 8) (*))))
       (etypecase it
         (integer (vector-push-extend it out))
-        (string (loop for b across (cl-stack-pathlib::utf8-string-to-octets it)
+        (string (loop for b across (utf8-encode it)
                       do (vector-push-extend b out)))
         (vector (loop for b across it do (vector-push-extend b out)))))))
 
