@@ -81,11 +81,22 @@ adapters convert them."))
 
 (defparameter +snapshot-manifest-header+ "cl-stack-pathlib tree v1")
 
+(defparameter +snapshot-modes+
+  '((:file . "100644") (:executable . "100755") (:symlink . "120000"))
+  "Entry mode <-> manifest mode code, read both ways.")
+
 (defun %snapshot-mode-code (mode)
-  (ecase mode
-    (:file "100644")
-    (:executable "100755")
-    (:symlink "120000")))
+  (or (cdr (assoc mode +snapshot-modes+))
+      (error 'type-error :datum mode :expected-type '(member :file :executable :symlink))))
+
+(defun %snapshot-code-mode (code)
+  "The mode keyword of the manifest mode CODE, or NIL."
+  (car (rassoc code +snapshot-modes+ :test #'string=)))
+
+(defun %manifest-fault (store id control &rest args)
+  "Signal the SNAPSHOT-ERROR for a malformed manifest (reader or writer)."
+  (error 'snapshot-error :store store :id id
+                         :message (format nil "malformed snapshot manifest: ~?" control args)))
 
 (defun %snapshot-digest-p (s)
   "True when S is \"sha256:\" followed by 64 lowercase hex digits."
@@ -113,6 +124,18 @@ table of paths, holds; or NIL."
         do (let ((prefix (subseq path 0 k)))
              (when (gethash prefix links) (return prefix)))))
 
+(defun %check-no-entry-under-link (entries fault)
+  "Call FAULT (a format control and arguments) when an entry of ENTRIES sits
+under a :SYMLINK entry: restore would write through the link (#86)."
+  (let ((links (make-hash-table :test #'equal)))
+    (dolist (e entries)
+      (when (eq (snapshot-entry-mode e) :symlink)
+        (setf (gethash (snapshot-entry-path e) links) t)))
+    (dolist (e entries)
+      (let ((link (%link-prefix (snapshot-entry-path e) links)))
+        (when link
+          (funcall fault "path ~S is under the symlink entry ~S" (snapshot-entry-path e) link))))))
+
 (defun snapshot-manifest-octets (entries)
   "The canonical manifest of ENTRIES (SNAPSHOT-ENTRY objects, any order) as
 UTF-8 octets:
@@ -122,30 +145,34 @@ UTF-8 octets:
   <mode> SP <hash> SP <n> SP <path> LF
 
 <mode> is 100644 (:FILE), 100755 (:EXECUTABLE) or 120000 (:SYMLINK); <n> is
-the decimal UTF-8 octet length of <path>. Duplicate paths signal an ERROR.
-OCTETS-HASH of the result is the snapshot id."
-  (let ((sorted (sort (copy-list entries) #'string< :key #'snapshot-entry-path))
-        (out (make-array 256 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0)))
-    (loop for (a b) on sorted
-          while b
-          when (string= (snapshot-entry-path a) (snapshot-entry-path b))
-            do (error "Duplicate path ~S in a snapshot manifest." (snapshot-entry-path a)))
-    (flet ((put (octets) (loop for o across octets do (vector-push-extend o out))))
-      (put (utf8-encode +snapshot-manifest-header+))
-      (vector-push-extend 10 out)
+the decimal UTF-8 octet length of <path>. A duplicate path, a malformed hash
+or path, or an entry under a :SYMLINK entry signals SNAPSHOT-ERROR (as
+PARSE-SNAPSHOT-MANIFEST does); a non-entry signals TYPE-ERROR. OCTETS-HASH of
+the result is the snapshot id."
+  (dolist (e entries) (check-type e snapshot-entry))
+  (flet ((bad (control &rest args) (apply #'%manifest-fault nil nil control args)))
+    (let ((sorted (sort (copy-list entries) #'string< :key #'snapshot-entry-path)))
+      (loop for (a b) on sorted
+            while b
+            when (string= (snapshot-entry-path a) (snapshot-entry-path b))
+              do (bad "duplicate path ~S" (snapshot-entry-path a)))
       (dolist (e sorted)
-        (let ((path (utf8-encode (snapshot-entry-path e)))
+        (let ((path (snapshot-entry-path e))
               (hash (snapshot-entry-hash e)))
-          (unless (%snapshot-digest-p hash)
-            (error "Snapshot entry ~S has a malformed hash ~S." (snapshot-entry-path e) hash))
-          (when (%snapshot-bad-path-p (snapshot-entry-path e))
-            (error "Snapshot entry path ~S is not a relative POSIX path." (snapshot-entry-path e)))
-          (put (utf8-encode
-                (format nil "~A ~A ~D " (%snapshot-mode-code (snapshot-entry-mode e)) hash
-                        (length path))))
-          (put path)
-          (vector-push-extend 10 out))))
-    (coerce out '(simple-array (unsigned-byte 8) (*)))))
+          (unless (%snapshot-digest-p hash) (bad "bad hash ~S for ~S" hash path))
+          (when (%snapshot-bad-path-p path) (bad "bad path ~S" path))))
+      (%check-no-entry-under-link sorted #'bad)
+      (coerce (utf8-encode
+               (with-output-to-string (s)
+                 (format s "~A~C" +snapshot-manifest-header+ #\Newline)
+                 (dolist (e sorted)
+                   (let ((path (snapshot-entry-path e)))
+                     (format s "~A ~A ~D ~A~C"
+                             (%snapshot-mode-code (snapshot-entry-mode e))
+                             (snapshot-entry-hash e)
+                             (length (utf8-encode path))
+                             path #\Newline)))))
+              '(simple-array (unsigned-byte 8) (*))))))
 
 (defun %parse-manifest (octets store id)
   "PARSE-SNAPSHOT-MANIFEST; a SNAPSHOT-ERROR names STORE and ID."
@@ -154,70 +181,65 @@ OCTETS-HASH of the result is the snapshot id."
          (i 0)
          (prev nil)
          (out '()))
-    (labels ((bad (fmt &rest args)
-               (error 'snapshot-error :store store :id id
-                                      :message (format nil "malformed snapshot manifest: ~?" fmt args)))
-             (ascii (start end)
-               (when (> end len) (bad "truncated at octet ~D" start))
-               (let ((s (make-string (- end start))))
-                 (loop for k from start below end
-                       for b = (aref v k)
-                       do (if (< 31 b 127)
-                              (setf (char s (- k start)) (code-char b))
-                              (bad "unexpected octet ~D at ~D" b k)))
-                 s))
+    (labels ((bad (control &rest args) (apply #'%manifest-fault store id control args))
+             (ascii (n)
+               ;; The next N octets, printable ASCII, as a string.
+               (let ((end (+ i n)))
+                 (when (> end len) (bad "truncated at octet ~D" i))
+                 (let ((s (make-string n)))
+                   (loop for k from i below end
+                         for b = (aref v k)
+                         do (if (< 31 b 127)
+                                (setf (char s (- k i)) (code-char b))
+                                (bad "unexpected octet ~D at ~D" b k)))
+                   (setf i end)
+                   s)))
              (expect (octet)
                (unless (and (< i len) (= (aref v i) octet))
                  (bad "expected octet ~D at ~D" octet i))
-               (incf i)))
-      (let ((hl (length +snapshot-manifest-header+)))
-        (unless (string= (ascii 0 hl) +snapshot-manifest-header+) (bad "bad header"))
-        (setf i hl)
-        (expect 10))
+               (incf i))
+             (read-space () (expect 32))
+             (read-newline () (expect 10))
+             (read-mode ()
+               (let* ((at i) (code (ascii 6)))
+                 (or (%snapshot-code-mode code) (bad "bad mode ~S at ~D" code at))))
+             (read-digest ()
+               (let* ((at i) (hash (ascii 71)))
+                 (if (%snapshot-digest-p hash) hash (bad "bad hash ~S at ~D" hash at))))
+             (read-decimal ()
+               (let* ((at i)
+                      (j (or (position 32 v :start i) (bad "missing path length at ~D" i)))
+                      (digits (ascii (- j i))))
+                 (unless (and (<= 1 (length digits) 10)
+                              (every #'digit-char-p digits)
+                              (or (= 1 (length digits)) (char/= #\0 (char digits 0))))
+                   (bad "bad path length ~S at ~D" digits at))
+                 (parse-integer digits)))
+             (read-utf8 (n)
+               (unless (and (plusp n) (<= (+ i n 1) len))
+                 (bad "path of ~D octets at ~D overruns the manifest" n i))
+               (let ((at i)
+                     (s (%utf8-decode-or-nil (subseq v i (+ i n)))))
+                 (incf i n)
+                 (or s (bad "invalid UTF-8 path at ~D" at)))))
+      (unless (string= (ascii (length +snapshot-manifest-header+)) +snapshot-manifest-header+)
+        (bad "bad header"))
+      (read-newline)
+      ;; <mode> SP <hash> SP <n> SP <path> LF
       (loop while (< i len)
-            do (let* ((code (ascii i (+ i 6)))
-                      (mode (cond ((string= code "100644") :file)
-                                  ((string= code "100755") :executable)
-                                  ((string= code "120000") :symlink)
-                                  (t (bad "bad mode ~S at ~D" code i)))))
-                 (incf i 6)
-                 (expect 32)
-                 (let ((hash (ascii i (+ i 71))))
-                   (unless (%snapshot-digest-p hash) (bad "bad hash ~S at ~D" hash i))
-                   (incf i 71)
-                   (expect 32)
-                   (let* ((j (or (position 32 v :start i) (bad "missing path length at ~D" i)))
-                          (digits (ascii i j)))
-                     (unless (and (<= 1 (length digits) 10)
-                                  (every #'digit-char-p digits)
-                                  (or (= 1 (length digits)) (char/= #\0 (char digits 0))))
-                       (bad "bad path length ~S at ~D" digits i))
-                     (setf i (1+ j))
-                     (let ((n (parse-integer digits)))
-                       (unless (and (plusp n) (<= (+ i n 1) len))
-                         (bad "path of ~D octets at ~D overruns the manifest" n i))
-                       (let ((path (or (%utf8-decode-or-nil (subseq v i (+ i n)))
-                                       (bad "invalid UTF-8 path at ~D" i))))
-                         (incf i n)
-                         (expect 10)
-                         (when (%snapshot-bad-path-p path) (bad "bad path ~S" path))
-                         (when (and prev (not (string< prev path)))
-                           (bad "unsorted or duplicate path ~S" path))
-                         (setf prev path)
-                         (push (make-snapshot-entry path mode hash) out))))))))
-    (let ((links (make-hash-table :test #'equal)))
-      ;; Nothing may sit under a symlink entry: restore would write through it (#86).
-      (dolist (e out)
-        (when (eq (snapshot-entry-mode e) :symlink)
-          (setf (gethash (snapshot-entry-path e) links) t)))
-      (dolist (e out)
-        (let ((link (%link-prefix (snapshot-entry-path e) links)))
-          (when link
-            (error 'snapshot-error
-                   :store store :id id
-                   :message (format nil "malformed snapshot manifest: path ~S is under the symlink entry ~S"
-                                    (snapshot-entry-path e) link)))))
-      (nreverse out))))
+            do (let* ((mode (prog1 (read-mode) (read-space)))
+                      (hash (prog1 (read-digest) (read-space)))
+                      (n (prog1 (read-decimal) (read-space)))
+                      (path (prog1 (read-utf8 n) (read-newline))))
+                 (when (%snapshot-bad-path-p path) (bad "bad path ~S" path))
+                 (when (and prev (not (string< prev path)))
+                   (bad "unsorted or duplicate path ~S" path))
+                 (setf prev path)
+                 (push (make-snapshot-entry path mode hash) out))))
+    (setf out (nreverse out))
+    (%check-no-entry-under-link out (lambda (control &rest args)
+                                      (apply #'%manifest-fault store id control args)))
+    out))
 
 (defun parse-snapshot-manifest (octets)
   "The SNAPSHOT-ENTRY list (sorted by path) encoded in OCTETS. A malformed
