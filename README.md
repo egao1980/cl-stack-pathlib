@@ -177,6 +177,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.24.1:** st_mode file types are named constants with one `%mode-kind` reader in the local backend (part of #119). Behaviour unchanged.
+
 **0.24.0:**
 - `which` / `resolve-command-line` ask the backend: `fs-executable-p` has a default on `filesystem` (an execute bit in `fs-stat`'s mode; no modes: any regular file), and the new generic `fs-program-extensions` gives the `:pathext :default` list (local: `PATHEXT` on Windows) (#126). Memory and zip files now answer `executable-p` T.
 - `fs-write-atomic` is a template on `filesystem`; a backend supplies `fs-atomic-write-target` and `fs-atomic-replace` (#130). It returns the absolute path on every backend. Watch and clone mechanisms share one registry; a bad registration argument is a `type-error`.

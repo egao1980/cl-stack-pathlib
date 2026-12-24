@@ -453,7 +453,7 @@ backends without modes.")
 (defmethod fs-set-executable ((fs local-filesystem) pathname executable)
   (let* ((pn (fs-parse fs pathname))
          (raw (%local-raw-stat pn nil)))
-    (when (and raw (= (logand raw #o170000) #o100000))
+    (when (and raw (eq (%mode-kind raw) :file))
       (let* ((perm (logand raw #o7777))
              (new (if executable
                       ;; +x for the owner, and where readable for group / other (as git).

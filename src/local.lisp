@@ -179,7 +179,7 @@ FOLLOW is NIL); on failure (values NIL :LOOP) or (values NIL :MISSING)."
                    do (unless (member name '("." "..") :test #'string=)
                         (let* ((full (concatenate 'string (string-right-trim "/" ns) "/" name))
                                (mode (%ccl-stat full t)))
-                          (if (and mode (= (logand mode #o170000) #o040000))
+                          (if (eq (%mode-kind mode) :directory)
                               (push (%entry-pathname dir name t) dirs)
                               (push (%entry-pathname dir name nil) files)))))
           (ccl::close-dir handle)))
@@ -342,13 +342,13 @@ UIOP TRUENAMIZE alone is not enough — it succeeds for missing leaves."
 
 (defmethod fs-file-p ((fs local-filesystem) pathname)
   (multiple-value-bind (type reason) (%local-follow-mode fs pathname)
-    (cond (type (= type #o100000))
+    (cond (type (= type +s-ifreg+))
           (reason nil)
           (t (and (uiop:file-exists-p (fs-parse fs pathname)) t)))))
 
 (defmethod fs-directory-p ((fs local-filesystem) pathname)
   (multiple-value-bind (type reason) (%local-follow-mode fs pathname)
-    (cond (type (= type #o040000))
+    (cond (type (= type +s-ifdir+))
           (reason nil)
           (t (and (uiop:directory-exists-p (fs-parse fs pathname)) t)))))
 
@@ -385,12 +385,12 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
     ((or sb-posix:syscall-error file-error) () nil))
   #+(and ecl unix)
   (let ((mode (%ecl-stat-mode (%link-namestring fs pathname) nil)))
-    (and (>= mode 0) (= (logand mode #o170000) #o120000)))
+    (eq (%mode-kind mode) :symlink))
   #+(and ecl (not unix))
   (eq (ignore-errors (ext:file-kind (%link-namestring fs pathname) nil)) :link)
   #+(and ccl unix)
   (let ((mode (ignore-errors (%ccl-stat (%link-namestring fs pathname) nil))))
-    (and mode (= (logand mode #o170000) #o120000)))
+    (eq (%mode-kind mode) :symlink))
   #+abcl
   (and (ignore-errors (%abcl-symlink-p (%link-namestring fs pathname))) t)
   #-(or sbcl ecl (and ccl unix) abcl) nil)
@@ -501,9 +501,8 @@ on every backend, as its STAT :size (#33)."
   (let* ((ns (uiop:native-namestring pathname))
          (lmode (%ecl-stat-mode ns nil))
          (mode (%ecl-stat-mode ns t)))
-    (and (>= lmode 0) (>= mode 0)
-         (= (logand lmode #o170000) #o120000)
-         (= (logand mode #o170000) #o040000)))
+    (and (eq (%mode-kind lmode) :symlink)
+         (eq (%mode-kind mode) :directory)))
   #-unix (progn pathname nil))
 
 #+ecl
@@ -533,7 +532,7 @@ subdirectory; any other entry, a dangling link included, is a file."
                         (let* ((full (concatenate 'string (string-right-trim "/" ns) "/" name))
                                (mode (handler-case (sb-posix:stat-mode (sb-posix:stat full))
                                        (sb-posix:syscall-error () nil))))
-                          (if (and mode (= (logand mode #o170000) #o040000))
+                          (if (eq (%mode-kind mode) :directory)
                               (push (%ensure-directory-pathname
                                      (uiop:parse-native-namestring full))
                                     dirs)
@@ -1240,10 +1239,10 @@ implementation has no binding (the caller asks the portable way)."
           ;; A reparse point (symlink, junction): its own entry when not
           ;; following; else NIL NIL, and the portable way resolves it.
           ((logtest attributes #x400)
-           (if follow (values nil nil) (values #o120000 nil nil)))
+           (if follow (values nil nil) (values +s-iflnk+ nil nil)))
           ;; FILE_ATTRIBUTE_DIRECTORY. No permission bits (FS-STAT's mode stays NIL).
-          ((logtest attributes #x10) (values #o040000 0 mtime))
-          (t (values #o100000 size mtime))))
+          ((logtest attributes #x10) (values +s-ifdir+ 0 mtime))
+          (t (values +s-ifreg+ size mtime))))
   #-(or (and (or sbcl ecl ccl) unix) (and sbcl win32) abcl)
   (progn pathname follow nil))
 
@@ -1354,7 +1353,7 @@ followed (stat(2)): bits #o040000 directory, #o100000 file, …; NIL and
   (multiple-value-bind (raw reason)
       (%local-raw-stat (uiop:merge-pathnames* (fs-parse fs pathname)) t)
     (if raw
-        (values (logand raw #o170000) nil)
+        (values (logand raw +s-ifmt+) nil)
         (values nil reason))))
 
 (defun %local-target-or-error (fs pathname)
@@ -1668,11 +1667,7 @@ included), so atomic writes go through links."
                  (error 'path-not-found :filesystem fs :path pn
                                         :message "path does not exist")))
             (t
-             (let ((kind (case (logand raw #o170000)
-                           (#o040000 :directory)
-                           (#o100000 :file)
-                           (#o120000 :symlink)
-                           (t :other))))
+             (let ((kind (%mode-kind raw)))
                (make-instance 'file-stat
                               :path pn :kind kind
                               :size (if (eq kind :file) (or size (fs-file-size fs pn)) 0)
