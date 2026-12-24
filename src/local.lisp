@@ -1609,53 +1609,40 @@ included), so atomic writes go through links."
                             (uiop:merge-pathnames* to (uiop:pathname-directory-pathname pn))))))
     pn))
 
-(defmethod fs-write-atomic ((fs local-filesystem) pathname bytes &key expected-hash mode)
-  (check-type mode (or null (integer 0)))
-  (let* ((pn (fs-parse fs pathname))
-         (vec (%coerce-octets bytes))
-         (target (%local-write-target fs (fs-absolute fs pn))))
-    (when (fs-directory-p fs target)
-      (error 'path-error :filesystem fs :path pn :message "target is a directory"))
-    (flet ((write-it (&optional inspected)
-             (declare (ignore inspected))
-             (ensure-directories-exist target)
-             ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
-             ;; an existing file's mode is kept (mkstemp), then chmod to that mode
-             ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
-             ;; creates with the default and chmods afterwards.
-             (let* ((keep (and (null mode)
-                               (let ((m (%local-raw-stat target t)))
-                                 (and m (logand m #o7777)))))
-                    (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
-                    (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
-                                                (uiop:pathname-directory-pathname target)))
-                    (created nil)
-                    (done nil))
-               (unwind-protect
-                    (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
-                      (setf created t)
-                      (unwind-protect
-                           (progn
-                             (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
-                             (write-sequence vec s)
-                             (finish-output s))
-                        (close s))
-                      (cond (keep (%local-chmod tmp keep))
-                            ((and mode (not native)) (%local-chmod tmp create-mode)))
-                      (%local-rename fs tmp target)
-                      (setf done t))
-                 (when (and created (not done))
-                   (handler-case (delete-file tmp)
-                     (file-error () nil)))))))
-      ;; Check and rename under the path lock (#51).
-      (multiple-value-bind (written current)
-          (%cas-write fs pn (namestring target) expected-hash
-                      (lambda ()
-                        (and (fs-file-p fs target) (fs-content-hash fs target)))
-                      #'write-it)
-        (if written
-            (values pn (octets-hash vec) t)
-            (values pn current nil))))))
+(defmethod fs-atomic-write-target ((fs local-filesystem) pathname)
+  (%local-write-target fs pathname))
+
+(defmethod fs-atomic-replace ((fs local-filesystem) target octets mode)
+  ;; A temp file in TARGET's directory, then rename(2).
+  (ensure-directories-exist target)
+  ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
+  ;; an existing file's mode is kept (mkstemp), then chmod to that mode
+  ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
+  ;; creates with the default and chmods afterwards.
+  (let* ((keep (and (null mode)
+                    (let ((m (%local-raw-stat target t)))
+                      (and m (logand m #o7777)))))
+         (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
+         (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
+                                     (uiop:pathname-directory-pathname target)))
+         (created nil)
+         (done nil))
+    (unwind-protect
+         (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
+           (setf created t)
+           (unwind-protect
+                (progn
+                  (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
+                  (write-sequence octets s)
+                  (finish-output s))
+             (close s))
+           (cond (keep (%local-chmod tmp keep))
+                 ((and mode (not native)) (%local-chmod tmp create-mode)))
+           (%local-rename fs tmp target)
+           (setf done t))
+      (when (and created (not done))
+        (handler-case (delete-file tmp)
+          (file-error () nil))))))
 
 (defmethod fs-chmod ((fs local-filesystem) pathname mode)
   (check-type mode (integer 0))

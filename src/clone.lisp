@@ -130,16 +130,8 @@ opaque: change it with REGISTER-CLONE-MECHANISM and UNREGISTER-CLONE-MECHANISM,
 which never modify the old list, so a LET binding of this variable scopes
 registrations.")
 
-(defstruct (%clone-mechanism (:constructor %make-clone-mechanism (name clone-file rank probe tree))
-                             (:copier nil) (:predicate nil))
-  (name nil :read-only t)          ; keyword
-  (clone-file nil :read-only t)    ; (fs source destination) -> true | (values nil reason)
-  (rank 0 :read-only t)            ; integer, highest first
-  (probe nil :read-only t)         ; AVAILABLE-P: NIL (always) or (fs source-dir destination-dir)
-  (tree nil :read-only t))         ; CLONE-TREE hook: NIL or (fs source destination matcher)
-
 (defun %find-clone-mechanism (name)
-  (find name *clone-mechanisms* :key #'%clone-mechanism-name))
+  (%find-mechanism '*clone-mechanisms* name))
 
 (defun register-clone-mechanism (name clone-file &key (rank 0) available-p clone-tree)
   "Register (or replace, keeping its place) the clone mechanism NAME, a
@@ -161,32 +153,18 @@ DESTINATION an existing empty directory, may clone a whole tree at once: it
 returns the number of regular files it cloned, or NIL to decline (then each
 file goes through CLONE-FILE), and must make exactly the tree the per-file
 walk would."
-  (check-type name keyword)
-  (when (member name '(:copy :auto :clone))
-    (error "~S is a reserved clone mechanism name (:COPY, :AUTO and :CLONE are)" name))
-  (check-type clone-file (and (or function symbol) (not null)))
-  (check-type rank integer)
-  (check-type available-p (or null function symbol))
-  (check-type clone-tree (or null function symbol))
-  (let ((new (%make-clone-mechanism name clone-file rank available-p clone-tree)))
-    ;; SUBSTITUTE and APPEND both return a fresh list (the old one is never
-    ;; modified, so an outer LET binding keeps its value).
-    (setf *clone-mechanisms*
-          (if (%find-clone-mechanism name)
-              (substitute new name *clone-mechanisms* :key #'%clone-mechanism-name)
-              (append *clone-mechanisms* (list new)))))
+  (%check-mechanism-args name '(:copy :auto :clone) clone-file rank available-p clone-tree)
+  (%register-mechanism '*clone-mechanisms*
+                       (%make-mechanism name rank available-p clone-file clone-tree))
   name)
 
 (defun unregister-clone-mechanism (name)
   "Remove the clone mechanism NAME. → T when it was registered, else NIL."
-  (when (%find-clone-mechanism name)
-    (setf *clone-mechanisms* (remove name *clone-mechanisms* :key #'%clone-mechanism-name))
-    t))
+  (%unregister-mechanism '*clone-mechanisms* name))
 
 (defun %ranked-clone-mechanisms ()
-  "The registered mechanisms, best first. COPY-LIST: STABLE-SORT never sees
-*CLONE-MECHANISMS* itself."
-  (stable-sort (copy-list *clone-mechanisms*) #'> :key #'%clone-mechanism-rank))
+  "The registered clone mechanisms, best first."
+  (%ranked-mechanisms '*clone-mechanisms*))
 
 ;;; --- probes and the choice of mechanism (reads only) ---------------------------------
 
@@ -207,7 +185,7 @@ and DESTINATION (default SOURCE) or its nearest existing ancestor."
 (defun %clone-probe (m fs source-dir destination-dir)
   "→ (values available-p reason) of the mechanism M; a NIL reason is
 :UNAVAILABLE. Never wrapped: a signalling probe propagates."
-  (let ((probe (%clone-mechanism-probe m)))
+  (let ((probe (%mechanism-probe m)))
     (if (null probe)
         (values t nil)
         (multiple-value-bind (ok reason) (funcall probe fs source-dir destination-dir)
@@ -251,7 +229,7 @@ name, or a strict choice (:CLONE, a name) that is unavailable. Creates nothing."
 registration order), followed by :COPY. With FS, SOURCE and DESTINATION
 (directories; DESTINATION judged by its nearest existing ancestor), only the
 mechanisms available between them; :COPY is always last."
-  (append (mapcar #'%clone-mechanism-name
+  (append (mapcar #'%mechanism-name
                   (if (and fs source)
                       (multiple-value-bind (s d) (%clone-probe-dirs fs source destination)
                         (remove-if-not (lambda (m) (values (%clone-probe m fs s d)))
@@ -263,7 +241,7 @@ mechanisms available between them; :COPY is always last."
   (multiple-value-bind (s d) (%clone-probe-dirs fs directory destination)
     (multiple-value-bind (m reason) (%best-clone-mechanism fs s d)
       (if m
-          (values (%clone-mechanism-name m) nil)
+          (values (%mechanism-name m) nil)
           (values nil reason)))))
 
 ;;; --- tree helpers (also used by area.lisp) -----------------------------------------
@@ -375,7 +353,7 @@ call; any other condition propagates."
       (progn (fs-copy-file-content fs source destination)
              (values :copied nil))
       (multiple-value-bind (ok reason)
-          (restart-case (funcall (%clone-mechanism-clone-file m) fs source destination)
+          (restart-case (funcall (%mechanism-function m) fs source destination)
             (use-copy ()
               :report (lambda (s) (format s "Copy ~A instead of cloning it" source))
               (values nil :clone-failed)))
@@ -389,7 +367,7 @@ call; any other condition propagates."
 (defun %clone-report (fs source destination m reason cloned copied fallbacks)
   (make-instance 'clone-report
                  :source (%wrap fs source) :destination (%wrap fs destination)
-                 :mechanism (if (eq m :copy) :copy (%clone-mechanism-name m))
+                 :mechanism (if (eq m :copy) :copy (%mechanism-name m))
                  :reason reason :cloned cloned :copied copied
                  :fallbacks (sort (copy-list fallbacks) #'string< :key #'car)))
 
@@ -398,7 +376,7 @@ call; any other condition propagates."
 (defun %clone-tree-into (fs source destination matcher m reason)
   "Make the tree of SOURCE (minus MATCHER) in the existing empty DESTINATION
 with M: the tree hook first, else the walk. → the CLONE-REPORT."
-  (let* ((hook (and (not (eq m :copy)) (%clone-mechanism-tree m)))
+  (let* ((hook (and (not (eq m :copy)) (%mechanism-tree m)))
          (count (and hook (funcall hook fs source destination matcher))))
     (check-type count (or null (integer 0)))
     (if count

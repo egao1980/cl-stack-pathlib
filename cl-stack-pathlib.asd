@@ -21,6 +21,7 @@
                (:file "path")
                (:file "hash")
                (:file "path-lock")
+               (:file "registry")
                (:file "ignore")
                (:file "walk")
                (:file "local")
