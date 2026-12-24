@@ -41,13 +41,11 @@ ABORT-COMMIT (write nothing; the area stays open).")
              (format s "~S changed in the base and in the area ~S"
                      (area-conflict-path c) (area-error-area c)))))
 
-(defun invoke-skip-path (&optional condition)
-  (let ((r (find-restart 'skip-path condition)))
-    (when r (invoke-restart r))))
+(define-path-restart skip-path
+    :documentation "keep the base's version of the conflicting path")
 
-(defun invoke-abort-commit (&optional condition)
-  (let ((r (find-restart 'abort-commit condition)))
-    (when r (invoke-restart r))))
+(define-path-restart abort-commit
+    :documentation "write nothing; the area stays open")
 
 ;;; --- the area value ------------------------------------------------------------
 
