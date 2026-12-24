@@ -3,11 +3,13 @@
 ;;; OS seam for file locks and mapped files (#52): plain functions per Lisp.
 ;;; lock.lisp and mmap.lisp hold the logic.
 ;;;
-;;; Locks, POSIX (SBCL, CCL, ECL): a lock owns a Lisp stream on the file,
-;;; opened :OUTPUT :APPEND :CREATE (mode 0666 minus umask, never truncated,
-;;; never written), and flock(2)s its fd. Closing the stream drops the lock.
-;;; SBCL on Windows: a CreateFileW handle and LockFileEx. ABCL: java.nio
-;;; FileChannel (lock.lisp).
+;;; Locks, two families (#142). :FLOCK: flock(2) on an fd the lock owns.
+;;; SBCL, CCL, ECL: a Lisp stream on the file, opened :OUTPUT :APPEND
+;;; :CREATE (mode 0666 minus umask, never truncated, never written); ABCL: an
+;;; fd from open(2) through CFFI. :RECORD: fcntl(F_SETLK) whole-file record
+;;; locks (%OS-RECORD-LOCK) on SBCL, CCL, ECL; java.nio FileChannel on ABCL
+;;; (lock.lisp). SBCL on Windows: a CreateFileW handle and LockFileEx, both
+;;; families.
 ;;;
 ;;; Mapping: %OS-MMAP → (values address handle) of the page-aligned base,
 ;;; %OS-MUNMAP and %OS-MSYNC on it. Addresses are integers; %OS-POINTER
@@ -15,7 +17,7 @@
 
 #+(and ecl unix)
 (ffi:clines "#include <sys/mman.h>" "#include <sys/file.h>" "#include <unistd.h>"
-            "#include <errno.h>")
+            "#include <errno.h>" "#include <fcntl.h>" "#include <string.h>")
 
 ;;; --- feature sets -----------------------------------------------------------
 
@@ -49,6 +51,15 @@
                                                      :default :pointer-void 0)))))
       (si:call-cfun address return arg-types args))))
 
+#+(and ccl unix)
+(progn
+  (defparameter +ccl-f-setlk+ (eval (read-from-string "#$F_SETLK")))
+  (defparameter +ccl-f-rdlck+ (eval (read-from-string "#$F_RDLCK")))
+  (defparameter +ccl-f-wrlck+ (eval (read-from-string "#$F_WRLCK")))
+  (defparameter +ccl-f-unlck+ (eval (read-from-string "#$F_UNLCK")))
+  (defparameter +ccl-eagain+ (eval (read-from-string "#$EAGAIN")))
+  (defparameter +ccl-eacces+ (eval (read-from-string "#$EACCES"))))
+
 #+(and (or sbcl ccl ecl) unix)
 (progn
   (defun %os-errno ()
@@ -68,32 +79,78 @@
     #+(and ecl (not dffi)) (ffi:c-inline (fd operation) (:int :int) :int
                                          "flock(#0, #1)" :one-liner t))
 
-  (defun %os-flock (fd operation)
-    "flock(2) FD with OPERATION (LOCK_SH, LOCK_EX or LOCK_UN, or'ed with
-LOCK_NB), again when a signal interrupts it. → T when done, NIL when another
-lock holds the file (EWOULDBLOCK), else the errno (an integer)."
-    (loop
-      (when (zerop (%os-flock-once fd operation))
-        (return t))
-      (let ((errno (%os-errno)))
-        (unless (= errno +eintr+)
-          (return (if (= errno +ewouldblock+) nil errno))))))
-
+  (defun %os-record-lock (fd op)
+    "fcntl(F_SETLK) of FD's whole file (SEEK_SET, start 0, length 0) with OP:
+:SHARED (F_RDLCK), :EXCLUSIVE (F_WRLCK) or :UNLOCK (F_UNLCK); again when a
+signal interrupts it. → T when done, NIL when another process holds a lock in
+the way (EAGAIN or EACCES), else the errno (an integer)."
+    #+sbcl
+    (let ((fl (make-instance 'sb-posix:flock
+                             :type (ecase op
+                                     (:shared sb-posix:f-rdlck)
+                                     (:exclusive sb-posix:f-wrlck)
+                                     (:unlock sb-posix:f-unlck))
+                             :whence sb-posix:seek-set :start 0 :len 0)))
+      (loop
+        (handler-case (progn (sb-posix:fcntl fd sb-posix:f-setlk fl)
+                        (return t))
+          (sb-posix:syscall-error (e)
+            (let ((errno (sb-posix:syscall-errno e)))
+              (unless (= errno sb-posix:eintr)
+                (return (if (or (= errno sb-posix:eagain) (= errno sb-posix:eacces))
+                            nil
+                            errno))))))))
+    #+ccl
+    (let ((type (ecase op
+                  (:shared +ccl-f-rdlck+)
+                  (:exclusive +ccl-f-wrlck+)
+                  (:unlock +ccl-f-unlck+))))
+      (loop
+        (when (zerop (ccl:rlet ((fl :flock :l_type type :l_whence 0 :l_start 0 :l_len 0))
+                               ;; fcntl is variadic. Apple arm64 passes variadic arguments
+                               ;; on the stack: six fillers use up x2..x7, so FL lands at [sp].
+                               #+darwinarm64-target
+                               (ccl:external-call "fcntl" :signed-fullword fd
+                                                          :signed-fullword +ccl-f-setlk+
+                                                          :signed-doubleword 0 :signed-doubleword 0
+                                                          :signed-doubleword 0 :signed-doubleword 0
+                                                          :signed-doubleword 0 :signed-doubleword 0
+                                                          :address fl :signed-fullword)
+                               #-darwinarm64-target
+                               (ccl:external-call "fcntl" :signed-fullword fd
+                                                          :signed-fullword +ccl-f-setlk+
+                                                          :address fl :signed-fullword)))
+          (return t))
+        (let ((errno (%os-errno)))
+          (unless (= errno +eintr+)
+            (return (if (or (= errno +ccl-eagain+) (= errno +ccl-eacces+)) nil errno))))))
+    #+ecl
+    (let ((r (ffi:c-inline (fd (ecase op (:shared 0) (:exclusive 1) (:unlock 2)))
+                           (:int :int) :int
+                           "{ struct flock fl; int r;
+                  memset(&fl, 0, sizeof fl);
+                  fl.l_type = (#1 == 0) ? F_RDLCK : (#1 == 1) ? F_WRLCK : F_UNLCK;
+                  fl.l_whence = SEEK_SET; fl.l_start = 0; fl.l_len = 0;
+                  do { r = fcntl(#0, F_SETLK, &fl); } while (r == -1 && errno == EINTR);
+                  @(return) = (r == 0) ? 0
+                              : (errno == EAGAIN || errno == EACCES) ? -1 : errno; }")))
+      (case r (0 t) (-1 nil) (t r))))
   (defun %os-stream-fd (stream)
     "The file descriptor of the open file STREAM."
     #+sbcl (sb-sys:fd-stream-fd stream)
     #+ccl (ccl::stream-device stream (if (input-stream-p stream) :input :output))
     #+ecl (ext:file-stream-fd stream))
 
-  (defun %os-open-lock-stream (pn)
-    "PN open for output without truncation, created (0666 minus umask) when
-missing. CCL: :SHARING :EXTERNAL, so another thread may close it."
+  (defun %os-open-lock-stream (pn &optional (direction :output))
+    "PN open for DIRECTION (:OUTPUT, or :IO for a record lock, as F_RDLCK needs
+a readable fd) without truncation, created (0666 minus umask) when missing.
+CCL: :SHARING :EXTERNAL, so another thread may close it."
     #+ccl
     (open (if (wild-pathname-p pn) (ccl:native-to-pathname (%native pn)) pn)
-          :direction :output :element-type '(unsigned-byte 8)
+          :direction direction :element-type '(unsigned-byte 8)
           :if-exists :append :if-does-not-exist :create :sharing :external)
     #-ccl
-    (%open-octets pn :output :if-exists :append :if-does-not-exist :create))
+    (%open-octets pn direction :if-exists :append :if-does-not-exist :create))
 
   (defun %os-open-map-stream (pn write)
     "PN open for reading (and writing when WRITE), never created or truncated."
@@ -104,6 +161,40 @@ missing. CCL: :SHARING :EXTERNAL, so another thread may close it."
                    :if-exists :overwrite :if-does-not-exist :error)
           (open pn :direction :input :element-type '(unsigned-byte 8)
                    :if-does-not-exist :error)))))
+
+;;; ABCL: open(2) / flock(2) / close(2) through CFFI (JNA); errno from JNA's
+;;; Native.getLastError, which JNA keeps per thread after each native call.
+#+abcl
+(progn
+  (defconstant +abcl-o-rdwr+ 2)
+
+  (defun %os-errno ()
+    "errno of the last native call of this thread."
+    (java:jstatic "getLastError" "com.sun.jna.Native"))
+
+  (defun %os-flock-once (fd operation)
+    "flock(2) of FD with OPERATION: 0, or -1 with errno set."
+    (cffi:foreign-funcall "flock" :int fd :int operation :int))
+
+  (defun %os-open-fd (name)
+    "open(2) of the existing file NAME for reading and writing (two fixed
+arguments, no O_CREAT, so no variadic mode). → the fd, or -1 with errno set."
+    (cffi:foreign-funcall "open" :string name :int +abcl-o-rdwr+ :int))
+
+  (defun %os-close-fd (fd)
+    (cffi:foreign-funcall "close" :int fd :int)))
+
+#+(or (and (or sbcl ccl ecl) unix) abcl)
+(defun %os-flock (fd operation)
+  "flock(2) FD with OPERATION (LOCK_SH, LOCK_EX or LOCK_UN, or'ed with
+LOCK_NB), again when a signal interrupts it. → T when done, NIL when another
+lock holds the file (EWOULDBLOCK), else the errno (an integer)."
+  (loop
+    (when (zerop (%os-flock-once fd operation))
+      (return t))
+    (let ((errno (%os-errno)))
+      (unless (= errno +eintr+)
+        (return (if (= errno +ewouldblock+) nil errno))))))
 
 ;;; --- Windows (SBCL): CreateFileW + LockFileEx --------------------------------
 

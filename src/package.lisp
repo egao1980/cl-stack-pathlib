@@ -428,4 +428,10 @@
    #:sync-mapped-file
    #:with-mapped-file
    #:fs-map-file
-   #:fs-sync-mapped-file))
+   #:fs-sync-mapped-file
+   #:file-lock-family
+   #:file-lock-families
+   #:fs-lock-families
+   #:file-lock-family-unavailable
+   #:file-lock-family-unavailable-family
+   #:file-lock-family-unavailable-available))
