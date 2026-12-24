@@ -136,7 +136,7 @@ and a % without two hex digits is kept literally."
 
 (defun %archive-key (archive)
   (let ((pn (%archive-pathname archive)))
-    (namestring (or (ignore-errors (truename pn)) pn))))
+    (namestring (or (handler-case (truename pn) (file-error () nil)) pn))))
 
 (defun make-zip-filesystem (archive &key (cache t) bytes)
   "Open ARCHIVE (pathname/string) as a ZIP-FILESYSTEM.
@@ -149,8 +149,11 @@ and a % without two hex digits is kept literally."
         (let* ((source (or bytes pn))
                (zip (handler-case
                         (compression-protocol:open-archive source :format :zip)
-                      (error (e)
-                        (error 'path-error :message (format nil "~a" e)))))
+                      ((or compression-protocol:compression-error file-error) (e)
+                        (error (if (and pn (not (probe-file pn))) 'path-not-found 'path-error)
+                               :path (or pn archive)
+                               :message "cannot open ZIP archive"
+                               :cause e))))
                (fs (make-instance 'zip-filesystem
                                   :archive (if bytes
                                                (or archive (format nil "<bytes:~A>" (length bytes)))
@@ -379,8 +382,9 @@ and a % without two hex digits is kept literally."
       (compression-protocol:read-entry (zip-filesystem-zip fs) entry)
     (compression-protocol:archive-error (e)
       (error 'path-error :filesystem fs
-             :path (compression-protocol:archive-entry-name entry)
-             :message (compression-protocol:compression-error-message e)))))
+                         :path (compression-protocol:archive-entry-name entry)
+                         :message (compression-protocol:compression-error-message e)
+                         :cause e))))
 
 (defmethod fs-read-bytes ((fs zip-filesystem) pathname)
   (let* ((abs (fs-absolute fs pathname))

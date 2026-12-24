@@ -253,7 +253,9 @@ named under PATHNAME as given."
                   ;; otherwise (file or dangling link) under FILES, as on local.
                   (let ((files '()) (dirs '()))
                     (dolist (e (fs-iterdir fs dir))
-                      (if (eq :dir (gethash (ignore-errors (%mem-real-key fs e))
+                      (if (eq :dir (gethash (handler-case (%mem-real-key fs e)
+                                              ;; A link loop leads nowhere: listed as a file.
+                                              (symlink-loop () nil))
                                             (memory-fs-root fs)))
                           (push e dirs)
                           (push e files)))
@@ -270,8 +272,8 @@ named under PATHNAME as given."
       (unless (and exist-ok (fs-directory-p fs abs))
         (restart-case
             (error 'path-exists-error :filesystem fs :path abs)
-          (overwrite ()
-            :report (lambda (s) (format s "Keep existing path ~A" abs))
+          (continue ()
+            :report (lambda (s) (format s "Keep the existing path ~A" abs))
             (return-from fs-mkdir abs))))
       (return-from fs-mkdir abs))
     (let ((parent (fs-parent fs abs)))

@@ -75,7 +75,9 @@ Now fnmatch, as FS-GLOB."
 
 (defun %real-key (fs pathname)
   "A string naming the physical directory behind PATHNAME (for cycle checks)."
-  (let ((real (ignore-errors (fs-resolve fs pathname :strict nil))))
+  (let ((real (handler-case (fs-resolve fs pathname :strict nil)
+                ;; A link loop has no physical directory: its own path is the key.
+                (symlink-loop () nil))))
     (string-right-trim "/" (%pathname-as-posix (or real pathname)))))
 
 (defun %walk-tree-limited (fs root children &key (top-down t) follow-symlinks
