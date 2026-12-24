@@ -39,7 +39,9 @@ failing does.")
   (:documentation "Parent directory of PATH does not exist."))
 (define-condition path-exists-error (path-error) ())
 (define-condition not-relative-error (path-error) ())
-(define-condition unsupported-operation (path-error) ())
+(define-condition unsupported-operation (path-error)
+  ((operation :initarg :operation :reader unsupported-operation-operation :initform nil
+              :documentation "The generic function FS does not support, e.g. FS-MKDIR.")))
 (define-condition directory-not-empty (path-error) ())
 
 (define-condition content-hash-mismatch (path-error)
@@ -59,7 +61,7 @@ content, write nothing).")
 
 (defun %unsupported (fs op path)
   (error 'unsupported-operation
-         :filesystem fs :path path
+         :filesystem fs :path path :operation op
          :message (format nil "~A does not support ~A" fs op)))
 
 ;;; --- restart helpers -------------------------------------------------------

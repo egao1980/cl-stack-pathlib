@@ -420,14 +420,15 @@ differs → :MODE-CHANGED; otherwise → :MODIFIED."))
 
 ;;; --- internals shared with areas -----------------------------------------------
 
-(defgeneric %fs-set-executable (fs pathname executable)
-  (:documentation "Internal: make the owner execute bit of the regular file
-PATHNAME follow EXECUTABLE. A no-op on backends without modes.")
+(defgeneric fs-set-executable (fs pathname executable)
+  (:documentation "Make the owner execute bit of the regular file PATHNAME follow
+EXECUTABLE (snapshot restores and area commits). The default is a no-op, for
+backends without modes.")
   (:method ((fs filesystem) pathname executable)
     (declare (ignore pathname executable))
     nil))
 
-(defmethod %fs-set-executable ((fs local-filesystem) pathname executable)
+(defmethod fs-set-executable ((fs local-filesystem) pathname executable)
   (let* ((pn (fs-parse fs pathname))
          (raw (%local-raw-stat pn nil)))
     (when (and raw (= (logand raw #o170000) #o100000))
@@ -621,7 +622,7 @@ target) is OCTETS. MODE as FS-RESTORE's."
       ((:file :executable)
        (fs-write-atomic fs pn octets :mode (%entry-write-mode mode entry))
        ;; Local atomic writes keep an existing file's mode: set it both ways.
-       (%fs-set-executable fs pn (eq (snapshot-entry-mode entry) :executable))))))
+       (fs-set-executable fs pn (eq (snapshot-entry-mode entry) :executable))))))
 
 (defun %apply-changes (fs root changes octets-of &optional mode)
   "Apply CHANGES (FS-CHANGE list, sorted by path) to the tree under ROOT:
@@ -638,7 +639,7 @@ changes. OCTETS-OF maps a SNAPSHOT-ENTRY to its content octets."
        (let ((new (%change-new-entry c)))
          (%write-entry fs root new (funcall octets-of new) mode)))
       (:mode-changed
-       (%fs-set-executable fs (fs-join fs root (fs-change-path c))
+       (fs-set-executable fs (fs-join fs root (fs-change-path c))
                            (eq (fs-change-new-mode c) :executable))))))
 
 ;;; --- default methods -----------------------------------------------------------

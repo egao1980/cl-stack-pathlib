@@ -280,6 +280,36 @@ Windows drive is RFC 8089 path-absolute: `/C:/Users/foo` (not unix-namestring)."
     (setf stack (nreverse stack))
     (values abs? stack (uiop:directory-pathname-p pathname))))
 
+(defmethod fs-parse ((fs filesystem) designator &key directory)
+  "POSIX path shape: a string is parsed as a POSIX path, a pathname is
+canonicalized, a PATH gives its pathname."
+  (let ((pn (etypecase designator
+              (pathname (%canonical-pathname designator))
+              (string (%parse-posix designator))
+              (path (path-pathname designator)))))
+    (if directory (%ensure-directory-pathname pn) pn)))
+
+(defmethod fs-join ((fs filesystem) base relative)
+  (uiop:merge-pathnames*
+   (fs-parse fs relative)
+   (%ensure-directory-pathname (fs-parse fs base))))
+
+(defmethod fs-parent ((fs filesystem) pathname)
+  (%logical-parent (fs-parse fs pathname)))
+
+(defmethod fs-name ((fs filesystem) pathname)
+  (%file-namestring* (fs-parse fs pathname)))
+
+(defmethod fs-normpath ((fs filesystem) pathname)
+  (let ((pn (fs-parse fs pathname)))
+    (multiple-value-bind (abs? stack dir?) (%collapse-dot-segments pn)
+      (fs-parse fs
+                (cond ((and abs? (null stack)) "/")
+                      (abs? (format nil "/~{~A~^/~}" stack))
+                      ((null stack) ".")
+                      (t (format nil "~{~A~^/~}" stack)))
+                :directory dir?))))
+
 (defvar *temp-name-counter* 0)
 
 (defvar *temp-random-state* nil

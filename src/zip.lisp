@@ -11,7 +11,7 @@
 ;;; Entries are posix paths rooted at / inside the archive (APPNOTE: / only, no drive).
 ;;; Method 0 (stored) and 8 (deflate via compression-protocol).
 
-(defclass zip-filesystem (filesystem)
+(defclass zip-filesystem (read-only-filesystem)
   ((archive :initarg :archive :reader zip-filesystem-archive)
    (zip :initarg :zip :accessor zip-filesystem-zip)
    (entries :initform (make-hash-table :test #'equal) :reader zip-filesystem-entries)
@@ -196,24 +196,6 @@
           (s (%pathname-as-posix pn)))
      (if (and (plusp (length s)) (char= (char s 0) #\/)) s (concatenate 'string "/" s)))))
 
-(defmethod fs-parse ((fs zip-filesystem) designator &key directory)
-  (let ((pn (etypecase designator
-              (pathname (%canonical-pathname designator))
-              (string (%parse-posix designator))
-              (path (path-pathname designator)))))
-    (if directory (%ensure-directory-pathname pn) pn)))
-
-(defmethod fs-join ((fs zip-filesystem) base relative)
-  (uiop:merge-pathnames*
-   (fs-parse fs relative)
-   (%ensure-directory-pathname (fs-parse fs base))))
-
-(defmethod fs-parent ((fs zip-filesystem) pathname)
-  (%logical-parent (fs-parse fs pathname)))
-
-(defmethod fs-name ((fs zip-filesystem) pathname)
-  (%file-namestring* (fs-parse fs pathname)))
-
 (defmethod fs-absolute ((fs zip-filesystem) pathname &key (defaults "/"))
   (let ((pn (fs-parse fs pathname))
         (base (fs-parse fs defaults :directory t)))
@@ -228,16 +210,6 @@
                                  :allow-create-file nil
                                  :allow-create-directory nil
                                  :allow-ignore nil))))
-
-(defmethod fs-normpath ((fs zip-filesystem) pathname)
-  (let ((pn (fs-parse fs pathname)))
-    (multiple-value-bind (abs? stack dir?) (%collapse-dot-segments pn)
-      (fs-parse fs
-                (cond ((and abs? (null stack)) "/")
-                      (abs? (format nil "/~{~A~^/~}" stack))
-                      ((null stack) ".")
-                      (t (format nil "~{~A~^/~}" stack)))
-                :directory dir?))))
 
 (defmethod fs-expanduser ((fs zip-filesystem) pathname)
   (fs-parse fs pathname))
@@ -310,48 +282,6 @@
                  (push (fs-parse fs k) out)))
              (zip-filesystem-entries fs))
     (nreverse out)))
-
-(defmethod fs-walk ((fs zip-filesystem) pathname &key (top-down t) follow-symlinks ignore limit)
-  (let ((root (fs-absolute fs pathname)))
-    (%walk-tree fs root
-                (lambda (dir)
-                  (let ((entries (fs-iterdir fs dir)))
-                    (values (remove-if-not (lambda (p) (fs-file-p fs p)) entries)
-                            (remove-if-not (lambda (p) (fs-directory-p fs p)) entries))))
-                :top-down top-down :follow-symlinks follow-symlinks
-                :ignored-p (%ignore-predicate fs root ignore)
-                :limit limit)))
-
-(defmethod fs-mkdir ((fs zip-filesystem) pathname &key parents exist-ok)
-  (declare (ignore parents exist-ok))
-  (%unsupported fs 'fs-mkdir pathname))
-
-(defmethod fs-rmdir ((fs zip-filesystem) pathname)
-  (%unsupported fs 'fs-rmdir pathname))
-
-(defmethod fs-unlink ((fs zip-filesystem) pathname &key missing-ok)
-  (declare (ignore missing-ok))
-  (%unsupported fs 'fs-unlink pathname))
-
-(defmethod fs-touch ((fs zip-filesystem) pathname &key exist-ok)
-  (declare (ignore exist-ok))
-  (%unsupported fs 'fs-touch pathname))
-
-(defmethod fs-rename ((fs zip-filesystem) source target &key replace)
-  (declare (ignore target replace))
-  (%unsupported fs 'fs-rename source))
-
-(defmethod fs-copy ((fs zip-filesystem) source target &key replace)
-  (declare (ignore target replace))
-  (%unsupported fs 'fs-copy source))
-
-(defmethod fs-write-bytes ((fs zip-filesystem) pathname bytes &key append if-exists if-does-not-exist)
-  (declare (ignore bytes append if-exists if-does-not-exist))
-  (%unsupported fs 'fs-write-bytes pathname))
-
-(defmethod fs-make-temp ((fs zip-filesystem) &key directory prefix suffix)
-  (declare (ignore directory prefix suffix))
-  (%unsupported fs 'fs-make-temp nil))
 
 (defun %zip-read-payload (fs entry)
   (handler-case

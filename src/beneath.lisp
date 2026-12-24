@@ -89,12 +89,15 @@ written-p resolved)."))
   (error 'path-escape :filesystem fs :root root :path (%beneath-join segments)
                       :message (apply #'format nil message args)))
 
-(defun %beneath-refuses-links-p (fs)
-  "FS has no race-free walk, so every symlink is refused: the local backend
-on Lisps other than SBCL on macOS / Linux, and on Windows."
-  (declare (ignorable fs))
-  #+(and sbcl unix (or darwin linux)) nil
-  #-(and sbcl unix (or darwin linux)) (typep fs 'local-filesystem))
+(defgeneric fs-beneath-refuses-links-p (fs)
+  (:documentation "True when FS has no race-free walk for the *-BENEATH operations, so
+they refuse every symlink. Default NIL: links are followed while they stay
+under the root. The local backend answers T on Lisps other than SBCL on macOS
+/ Linux, and on Windows.")
+  (:method ((fs filesystem)) nil)
+  (:method ((fs local-filesystem))
+    #+(and sbcl unix (or darwin linux)) nil
+    #-(and sbcl unix (or darwin linux)) t))
 
 (defun %logical-beneath (fs root segments &key create)
   "Walk SEGMENTS beneath ROOT by path (see the rule above). CREATE: T makes
@@ -106,7 +109,7 @@ for ROOT)."
   (mapc #'%beneath-c-name segments)
   (let* ((real (fs-resolve fs root :strict t))
          (root-segs (%beneath-split (as-posix (%wrap fs real))))
-         (refuse (%beneath-refuses-links-p fs))
+         (refuse (fs-beneath-refuses-links-p fs))
          (stack '())
          (pending '())                  ; (depth . directory pathname), deepest first
          (todo (copy-list segments))
