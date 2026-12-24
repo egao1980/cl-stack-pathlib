@@ -424,13 +424,6 @@ dangling or not, is removed itself, never followed (#87)."
               (copy-path child kid :replace replace))))
       dst)))
 
-(defun %default-pathext ()
-  "PATHEXT entries on Windows (default .COM;.EXE;.BAT;.CMD), NIL elsewhere."
-  (when (uiop:os-windows-p)
-    (remove "" (uiop:split-string (or (process-protocol:environment-variable "PATHEXT") ".COM;.EXE;.BAT;.CMD")
-                                  :separator '(#\;))
-            :test #'string=)))
-
 (defun %which-names (name pathext)
   "File names to try for NAME: NAME itself without PATHEXT; else NAME plus
    each extension, with NAME first when it already ends in one."
@@ -444,33 +437,33 @@ dangling or not, is removed itself, never followed (#87)."
             (cons name with-ext)
             with-ext))))
 
+(defun %pathext (filesystem pathext)
+  "PATHEXT as given, or FILESYSTEM's FS-PROGRAM-EXTENSIONS for :DEFAULT."
+  (if (eq pathext :default)
+      (fs-program-extensions filesystem)
+      pathext))
+
 (defun %program-file (name &key base (filesystem *filesystem*) (pathext :default))
   "The program file NAME names on FILESYSTEM, or NIL: the one candidate test
    WHICH and RESOLVE-COMMAND-LINE share. NAME is joined onto BASE (a directory
-   path) when BASE is given, else parsed as is. PATHEXT: :DEFAULT (the PATHEXT
-   variable on Windows for local-filesystem, NIL otherwise) or a list of
-   extensions, expanded by %WHICH-NAMES. A candidate passes FILE-P, plus
-   EXECUTABLE-P on local-filesystem. A name the filesystem has no entry for
-   (wildcard characters included) is NIL."
-  (let* ((local-p (typep filesystem 'local-filesystem))
-         (names (%which-names name (if (eq pathext :default)
-                                       (and local-p (%default-pathext))
-                                       pathext))))
-    (dolist (n names)
-      (let ((candidate (if base
-                           (join base n)
-                           (ensure-path n :filesystem filesystem))))
-        (when (and (file-p candidate)
-                   (or (not local-p) (executable-p candidate)))
-          (return candidate))))))
+   path) when BASE is given, else parsed as is. PATHEXT: :DEFAULT
+   (FS-PROGRAM-EXTENSIONS) or a list of extensions, expanded by %WHICH-NAMES.
+   A candidate passes FILE-P and EXECUTABLE-P. A name the filesystem has no
+   entry for (wildcard characters included) is NIL."
+  (dolist (n (%which-names name (%pathext filesystem pathext)))
+    (let ((candidate (if base
+                         (join base n)
+                         (ensure-path n :filesystem filesystem))))
+      (when (and (file-p candidate) (executable-p candidate))
+        (return candidate)))))
 
 (defun which (name &key path (filesystem *filesystem*) (pathext :default))
   "First PATH entry that contains NAME (shutil.which). PATH is a string
-   (`:` / `;` on Windows) or a list of directory designators. On
-   local-filesystem also requires executable-p; other backends only file-p.
-   PATHEXT: extensions to try. :DEFAULT is the PATHEXT variable on Windows
-   for the local filesystem (so \"node\" finds node.exe), NIL otherwise. A
-   NAME that already ends in one is tried as is first."
+   (`:` / `;` on Windows) or a list of directory designators. A candidate
+   passes FILE-P and EXECUTABLE-P. PATHEXT: extensions to try. :DEFAULT is
+   FS-PROGRAM-EXTENSIONS (on the local filesystem the PATHEXT variable on
+   Windows, so \"node\" finds node.exe; NIL elsewhere). A NAME that already
+   ends in one is tried as is first."
   (let* ((sep (if (uiop:os-windows-p) #\; #\:))
          (dirs (cond
                  ((null path)
@@ -479,8 +472,7 @@ dangling or not, is removed itself, never followed (#87)."
                   (uiop:split-string path :separator (list sep)))
                  ((listp path) path)
                  (t (error 'path-error :message (format nil "bad PATH ~s" path))))))
-    (when (eq pathext :default)
-      (setf pathext (and (typep filesystem 'local-filesystem) (%default-pathext))))
+    (setf pathext (%pathext filesystem pathext))
     (dolist (dir dirs)
       (unless (or (null dir) (and (stringp dir) (zerop (length dir))))
         (let ((found (%program-file name :base (ensure-path dir :filesystem filesystem)
@@ -504,8 +496,7 @@ dangling or not, is removed itself, never followed (#87)."
          (texts (mapcar #'process-protocol:command-line-word-text words)))
     (when (and words
                (not (process-protocol:command-line-word-quoted-p (first words))))
-      (when (eq pathext :default)
-        (setf pathext (and (typep filesystem 'local-filesystem) (%default-pathext))))
+      (setf pathext (%pathext filesystem pathext))
       (let ((base (ensure-path (or directory (cwd :filesystem filesystem))
                                :filesystem filesystem :directory t))
             (start (process-protocol:command-line-word-start (first words))))

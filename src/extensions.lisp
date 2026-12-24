@@ -274,6 +274,14 @@ a backend without modes."
                      (t (error 'path-not-found :filesystem fs :path pn
                                                :message "path does not exist")))))))))
 
+(defmethod fs-program-extensions ((fs filesystem))
+  nil)
+
+(defmethod fs-executable-p ((fs filesystem) pathname)
+  (and (fs-file-p fs pathname)
+       (let ((mode (file-stat-mode (fs-stat fs pathname))))
+         (or (null mode) (logtest mode #o111)))))
+
 (defmethod fs-grep-matcher ((fs filesystem) pattern &key case-insensitive)
   (declare (ignore pattern case-insensitive))
   (%unsupported fs 'fs-grep-matcher nil))

@@ -235,10 +235,6 @@
   (declare (ignore pathname))
   nil)
 
-(defmethod fs-executable-p ((fs zip-filesystem) pathname)
-  (declare (ignore pathname))
-  nil)
-
 (defmethod fs-file-size ((fs zip-filesystem) pathname)
   (let ((ent (gethash (%zip-key fs (fs-absolute fs pathname))
                       (zip-filesystem-entries fs))))

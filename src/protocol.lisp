@@ -75,7 +75,17 @@ access, links not resolved), as Python's os.path.normpath."))
 (defgeneric fs-symlink-p (fs pathname))
 (defgeneric fs-readable-p (fs pathname))
 (defgeneric fs-writable-p (fs pathname))
-(defgeneric fs-executable-p (fs pathname))
+(defgeneric fs-executable-p (fs pathname)
+  (:documentation "True when PATHNAME names a program file the caller may run.
+The default: a regular file (FS-FILE-P) whose FS-STAT mode has an execute
+bit; on a backend with no modes (mode NIL) every regular file counts. WHICH
+and RESOLVE-COMMAND-LINE use it on every backend."))
+
+(defgeneric fs-program-extensions (fs)
+  (:documentation "File name extensions (strings such as \".EXE\") WHICH and
+RESOLVE-COMMAND-LINE try after a bare program name when :PATHEXT is :DEFAULT.
+The default is NIL; the local filesystem answers the PATHEXT variable on
+Windows."))
 (defgeneric fs-file-size (fs pathname))
 (defgeneric fs-last-modified (fs pathname))
 

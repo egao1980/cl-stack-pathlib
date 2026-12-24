@@ -183,10 +183,6 @@ stat(2) is for the predicates."
   (or (fs-exists-p fs pathname)
       (fs-directory-p fs (fs-parent fs (fs-absolute fs pathname)))))
 
-(defmethod fs-executable-p ((fs memory-filesystem) pathname)
-  (declare (ignore pathname))
-  nil)
-
 (defmethod fs-file-size ((fs memory-filesystem) pathname)
   "Bytes in the file PATHNAME (a final link is followed); a directory is 0."
   (if (fs-directory-p fs pathname)

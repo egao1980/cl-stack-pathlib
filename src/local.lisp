@@ -470,6 +470,16 @@ parent directory (write and search permission there). Writes nothing."
         #-sbcl nil
         answer)))
 
+(defun %default-pathext ()
+  "PATHEXT entries on Windows (default .COM;.EXE;.BAT;.CMD), NIL elsewhere."
+  (when (uiop:os-windows-p)
+    (remove "" (uiop:split-string (or (process-protocol:environment-variable "PATHEXT") ".COM;.EXE;.BAT;.CMD")
+                                  :separator '(#\;))
+            :test #'string=)))
+
+(defmethod fs-program-extensions ((fs local-filesystem))
+  (%default-pathext))
+
 (defmethod fs-file-size ((fs local-filesystem) pathname)
   "Bytes in the file PATHNAME (a final link is followed). A directory is 0
 on every backend, as its STAT :size (#33)."

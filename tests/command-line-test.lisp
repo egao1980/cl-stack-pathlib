@@ -23,6 +23,41 @@
   (write-text "/Tools Dir/node.EXE" "x")
   (write-text "/Tools Dir/tool" "x"))
 
+(defclass moded-memory-filesystem (memory-filesystem)
+  ((modes :initform (make-hash-table :test #'equal) :reader moded-modes)
+   (extensions :initarg :extensions :initform nil :reader moded-extensions))
+  (:documentation "#126: a memory backend whose FS-STAT reports modes and whose
+programs carry FS-PROGRAM-EXTENSIONS; the facade has no case for it."))
+
+(defmethod fs-stat :around ((fs moded-memory-filesystem) pathname &key (follow-symlinks t))
+  (let ((st (call-next-method)))
+    (make-instance 'file-stat :path (file-stat-path st) :kind (file-stat-kind st)
+                              :size (file-stat-size st) :mtime (file-stat-mtime st)
+                              :mode (gethash (namestring (fs-parse fs pathname)) (moded-modes fs))
+                              :filesystem fs)))
+
+(defmethod fs-program-extensions ((fs moded-memory-filesystem))
+  (moded-extensions fs))
+
+(deftest which-asks-the-backend
+  ;; #126: execute bits and program extensions come from backend methods.
+  (let ((fs (make-instance 'moded-memory-filesystem :extensions '(".exe"))))
+    (with-filesystem (fs)
+      (mkdir "/bin" :parents t)
+      (dolist (f '("/bin/run.exe" "/bin/doc.exe" "/bin/plain.exe"))
+        (write-text f "x"))
+      (setf (gethash "/bin/run.exe" (moded-modes fs)) #o755
+            (gethash "/bin/doc.exe" (moded-modes fs)) #o644)
+      (ok (executable-p "/bin/run.exe"))
+      (ng (executable-p "/bin/doc.exe"))
+      (ok (executable-p "/bin/plain.exe") "no mode: a file counts")
+      (ok (posix= (which "run" :path "/bin") "/bin/run.exe"))
+      (ng (which "doc" :path "/bin"))))
+  (with-memory-fs ()
+    (write-text "/tool" "x")
+    (ok (executable-p "/tool") "memory keeps no modes: a file is a program")
+    (ok (null (fs-program-extensions *filesystem*)))))
+
 (deftest resolve-command-line-program-with-spaces
   (with-memory-fs ()
     (program-tree)
