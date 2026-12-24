@@ -166,6 +166,40 @@ Read, write, list and stat a path under a root so that no symlink and no `..` ta
 
 An absolute link target must spell the root as the kernel reports it (`/private/var/...` on macOS, not `/var/...`); other spellings are refused. A hard link to a file outside the root is not detected; a write replaces the name and leaves the other link alone.
 
+## File locks and mapped files (0.25.0)
+
+Advisory whole-file locks, as Python's `fcntl.flock` or Java's `FileChannel.lock`, and memory-mapped files as buffer-protocol buffers (#52).
+
+```lisp
+(with-file-lock (l "app.lock" :timeout 5)     ; exclusive by default
+  (file-lock-held-p l))                       ; => T
+(lock-file "app.lock" :mode :shared :timeout 0)   ; => #<FILE-LOCK shared …>, or FILE-LOCK-TIMEOUT
+(unlock-file lock)                            ; => T, then NIL
+
+(with-mapped-file (b "data.bin" :offset 3 :length 5)
+  (buffer-protocol:buffer-to-vector b))       ; => the 5 octets from offset 3
+(with-mapped-file (b "data.bin" :access :write)
+  (setf (buffer-protocol:buffer-ref b 0) 72)
+  (sync-mapped-file b))                       ; msync: READ-BYTES sees it
+```
+
+- Locks: `:shared` locks coexist; `:exclusive` excludes every other lock, in this image or another process. Each `lock-file` opens its own handle, so two locks in one image exclude each other. Not reentrant.
+- `lock-file` creates a missing file (empty, 0666 minus umask) and never truncates or writes it. A directory is a `path-error`.
+- `:timeout` NIL waits forever, 0 tries once, a positive real waits that many seconds (polls at most 50 ms apart). Expiry signals `file-lock-timeout` (a `path-error`: `file-lock-timeout-mode`, `file-lock-timeout-timeout`) with `retry`, which waits again.
+- `unlock-file` may run on any thread. A lock left open goes with its process.
+- `map-file` returns a `:foreign` `:u8` buffer. `:read` mappings are read-only (`buffer-read-only-error` on a store); `:write` mappings are shared, so stores reach the file. OFFSET need not be page aligned. The range must lie inside the file: a mapping never grows it. LENGTH 0 gives an empty buffer without a mapping.
+- `unmap-file` (or `buffer-protocol:release`) unmaps; a second `unmap-file` does nothing.
+
+| Backend | Locks | Mapping |
+|---------|-------|---------|
+| Local, SBCL / CCL / ECL on POSIX | `flock(2)` on the lock's fd | `mmap(2)` `MAP_SHARED`, `msync(MS_SYNC)` |
+| Local, SBCL on Windows | `LockFileEx` on a `CreateFileW` handle | `CreateFileMappingW` + `MapViewOfFile`, `FlushViewOfFile` + `FlushFileBuffers` |
+| Local, ABCL | `FileChannel#tryLock` (fcntl locks); locks of one image are kept apart in an in-image table, since the JVM allows one `FileLock` per file | `mmap(2)` through CFFI |
+| Memory | in-image lock table | `unsupported-operation` |
+| Zip, any backend without a method | `unsupported-operation` | `unsupported-operation` |
+
+Backends implement `fs-lock-file` / `fs-unlock-file` and `fs-map-file` / `fs-sync-mapped-file`.
+
 ## Probes follow the final link (0.6.1)
 
 `exists-p`, `file-p`, `directory-p`, `readable-p`, `file-size`, `last-modified` and `stat` follow a symlink at the end of the path, as `stat(2)` does. They answer the same on the local and memory backends (zip archives have no links).

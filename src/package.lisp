@@ -409,4 +409,23 @@
    #:unsupported-operation-operation
    #:fs-program-extensions
    #:fs-atomic-write-target
-   #:fs-atomic-replace))
+   #:fs-atomic-replace
+   #:lock-file
+   #:unlock-file
+   #:with-file-lock
+   #:file-lock
+   #:file-lock-p
+   #:file-lock-path
+   #:file-lock-mode
+   #:file-lock-held-p
+   #:file-lock-timeout
+   #:file-lock-timeout-mode
+   #:file-lock-timeout-timeout
+   #:fs-lock-file
+   #:fs-unlock-file
+   #:map-file
+   #:unmap-file
+   #:sync-mapped-file
+   #:with-mapped-file
+   #:fs-map-file
+   #:fs-sync-mapped-file))
