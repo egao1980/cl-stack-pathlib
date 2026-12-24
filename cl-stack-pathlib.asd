@@ -1,11 +1,11 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.21.0"
+  :version "0.22.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("uiop" (:feature :sbcl "sb-posix")
                "compression-protocol" "compression-backend-chipz"
-               (:version "encoding-protocol" "0.12.2")
+               (:version "encoding-protocol" "0.17.0")
                (:version "process-protocol" "0.12.0")
                ;; SHA-256 (built in, no backend needed) and hex
                (:version "crypto-protocol" "0.6.0")

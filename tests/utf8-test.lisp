@@ -123,3 +123,20 @@ point past U+FFFF is its surrogate pair."
   (multiple-value-bind (s next) (utf8-decode (ovec #xE2 #x41 #xE2) :partial t)
     (ok (string= (ustr +fffd+ #x41) s))
     (ok (= 2 next))))
+
+(deftest text-encodings-from-encoding-protocol
+  "#118: READ-TEXT / WRITE-TEXT take any encoding-protocol charset; the UTF-8
+condition is an ENCODING-DECODE-ERROR."
+  (with-memory-fs ()
+    (write-bytes "/l1.txt" (ovec #x63 #x61 #x66 #xE9))
+    (ok (string= (read-text "/l1.txt" :encoding :latin-1) (ustr #x63 #x61 #x66 #xE9)))
+    (write-text "/l1b.txt" (ustr #xE9) :encoding :latin-1)
+    (ok (equalp (read-bytes "/l1b.txt") (ovec #xE9)))
+    (ok (signals (read-text "/l1.txt" :encoding :no-such-charset)
+                 'encoding-protocol:encoding-unknown-encoding))
+    (ok (signals (write-text "/x.txt" "x" :encoding :no-such-charset)
+                 'encoding-protocol:encoding-unknown-encoding))
+    (let ((c (handler-case (progn (read-text "/l1.txt") nil)
+               (encoding-protocol:encoding-decode-error (c) c))))
+      (ok (typep c 'utf8-decoding-error))
+      (ok (and c (= 3 (utf8-decoding-error-position c)))))))
