@@ -11,6 +11,50 @@
 (defun %wrap (fs pathname)
   (make-path pathname :filesystem fs))
 
+(defmacro with-path-parts (((fs pathname) designator) &body body)
+  "Bind FS and PATHNAME to the filesystem and pathname of the path DESIGNATOR."
+  (let ((p (gensym "PATH")))
+    `(let* ((,p (ensure-path ,designator))
+            (,fs (path-filesystem ,p))
+            (,pathname (path-pathname ,p)))
+       (declare (ignorable ,fs ,pathname))
+       ,@body)))
+
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defun %operation-call-args (lambda-tail same-filesystem fs)
+    "Arguments that pass LAMBDA-TAIL's parameters on: required and optional
+ones in order (those in SAME-FILESYSTEM as pathnames on FS), keys as :KEY VAR."
+    (let ((state :positional))
+      (loop for item in lambda-tail
+            for var = (if (consp item) (car item) item)
+            if (member item '(&optional &key)) do (setf state item)
+            else if (eq state '&key)
+                   append (list (intern (symbol-name var) :keyword) var)
+            else collect (if (member var same-filesystem)
+                             `(path-pathname (ensure-path ,var :filesystem ,fs))
+                             var)))))
+
+(defmacro define-path-operation (name fs-function lambda-tail
+                                 &key restarts (returns :value) same-filesystem
+                                   documentation)
+  "Define the facade function NAME (DESIGNATOR . LAMBDA-TAIL): FS-FUNCTION
+on DESIGNATOR's filesystem and pathname, with LAMBDA-TAIL's parameters passed
+on (SAME-FILESYSTEM names those read as paths on that filesystem). RESTARTS
+wraps the call in WITH-PATH-RESTARTS. RETURNS: :VALUE as is, :PATH a path
+on the same filesystem, :PATHS a list of them."
+  (let* ((fs (gensym "FS"))
+         (pn (gensym "PN"))
+         (call `(,fs-function ,fs ,pn ,@(%operation-call-args lambda-tail same-filesystem fs)))
+         (result (ecase returns
+                   (:value call)
+                   (:path `(%wrap ,fs ,call))
+                   (:paths `(mapcar (lambda (x) (%wrap ,fs x)) ,call))))
+         (body `(with-path-parts ((,fs ,pn) designator) ,result)))
+    `(defun ,name (designator ,@lambda-tail)
+       ,(or documentation
+            (format nil "Call ~A on the filesystem and pathname of DESIGNATOR." fs-function))
+       ,(if restarts `(with-path-restarts ,body) body))))
+
 (defun path (designator &key directory (filesystem nil filesystem-p))
   (if filesystem-p
       (ensure-path designator :filesystem filesystem :directory directory)
@@ -194,21 +238,12 @@ segments of the path, or the whole path when PATTERN is absolute."
                             :defaults (%pn defaults))
                (fs-absolute (path-filesystem p) (path-pathname p))))))
 
-(defun resolve (designator &key (strict t))
-  (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (%wrap (path-filesystem p)
-             (fs-resolve (path-filesystem p) (path-pathname p) :strict strict)))))
+(define-path-operation resolve fs-resolve (&key (strict t))
+  :restarts t :returns :path)
 
-(defun expanduser (designator)
-  (let ((p (ensure-path designator)))
-    (%wrap (path-filesystem p)
-           (fs-expanduser (path-filesystem p) (path-pathname p)))))
+(define-path-operation expanduser fs-expanduser () :returns :path)
 
-(defun normpath (designator)
-  (let ((p (ensure-path designator)))
-    (%wrap (path-filesystem p)
-           (fs-normpath (path-filesystem p) (path-pathname p)))))
+(define-path-operation normpath fs-normpath () :returns :path)
 
 (defun cwd (&key (filesystem *filesystem*))
   (%wrap filesystem
@@ -284,24 +319,18 @@ segments of the path, or the whole path when PATTERN is absolute."
            (path-filesystem (ensure-path b)))
        (equal (%pathname-as-posix (%pn a)) (%pathname-as-posix (%pn b)))))
 
-(macrolet ((def-probe (name fs-name)
-             `(defun ,name (designator)
-                (let ((p (ensure-path designator)))
-                  (,fs-name (path-filesystem p) (path-pathname p))))))
-  (def-probe exists-p fs-exists-p)
-  (def-probe file-p fs-file-p)
-  (def-probe directory-p fs-directory-p)
-  (def-probe symlink-p fs-symlink-p)
-  (def-probe readable-p fs-readable-p)
-  (def-probe writable-p fs-writable-p)
-  (def-probe executable-p fs-executable-p)
-  (def-probe file-size fs-file-size)
-  (def-probe last-modified fs-last-modified))
+(define-path-operation exists-p fs-exists-p ())
 
-(defun iterdir (designator)
-  (let ((p (ensure-path designator)))
-    (mapcar (lambda (pn) (%wrap (path-filesystem p) pn))
-            (fs-iterdir (path-filesystem p) (path-pathname p)))))
+(define-path-operation file-p fs-file-p ())
+(define-path-operation directory-p fs-directory-p ())
+(define-path-operation symlink-p fs-symlink-p ())
+(define-path-operation readable-p fs-readable-p ())
+(define-path-operation writable-p fs-writable-p ())
+(define-path-operation executable-p fs-executable-p ())
+(define-path-operation file-size fs-file-size ())
+(define-path-operation last-modified fs-last-modified ())
+
+(define-path-operation iterdir fs-iterdir () :returns :paths)
 
 (defun glob (designator pattern &key recursive ignore)
   "Entries under DESIGNATOR matching the glob PATTERN: fnmatch syntax per
@@ -332,49 +361,25 @@ descended."
                                           :follow-symlinks follow-symlinks
                                           :ignore ignore :limit limit))))
 
-(defun mkdir (designator &key (parents t) (exist-ok t))
-  (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (%wrap (path-filesystem p)
-             (fs-mkdir (path-filesystem p) (path-pathname p)
-                       :parents parents :exist-ok exist-ok)))))
+(define-path-operation mkdir fs-mkdir (&key (parents t) (exist-ok t))
+  :restarts t :returns :path)
 
-(defun rmdir (designator)
-  (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (fs-rmdir (path-filesystem p) (path-pathname p)))))
+(define-path-operation rmdir fs-rmdir () :restarts t)
 
-(defun unlink (designator &key (missing-ok nil))
-  (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (fs-unlink (path-filesystem p) (path-pathname p) :missing-ok missing-ok))))
+(define-path-operation unlink fs-unlink (&key (missing-ok nil)) :restarts t)
 
 (setf (fdefinition 'delete-path) (fdefinition 'unlink))
 
-(defun touch (designator &key (exist-ok t))
-  (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (%wrap (path-filesystem p)
-             (fs-touch (path-filesystem p) (path-pathname p) :exist-ok exist-ok)))))
+(define-path-operation touch fs-touch (&key (exist-ok t)) :restarts t :returns :path)
 
-(defun rename-path (source target &key (replace t))
-  (with-path-restarts
-    (let ((s (ensure-path source)))
-      (%wrap (path-filesystem s)
-             (fs-rename (path-filesystem s) (path-pathname s)
-                        (path-pathname (ensure-path target :filesystem (path-filesystem s)))
-                        :replace replace)))))
+(define-path-operation rename-path fs-rename (target &key (replace t))
+  :restarts t :returns :path :same-filesystem (target))
 
 (defun replace-path (source target)
   (rename-path source target :replace t))
 
-(defun copy-path (source target &key (replace t))
-  (with-path-restarts
-    (let ((s (ensure-path source)))
-      (%wrap (path-filesystem s)
-             (fs-copy (path-filesystem s) (path-pathname s)
-                      (path-pathname (ensure-path target :filesystem (path-filesystem s)))
-                      :replace replace)))))
+(define-path-operation copy-path fs-copy (target &key (replace t))
+  :restarts t :returns :path :same-filesystem (target))
 
 (defun move-path (source target &key (replace t))
   (rename-path source target :replace replace))
@@ -518,16 +523,11 @@ dangling or not, is removed itself, never followed (#87)."
                        (cons text (nthcdr (1+ k) texts))))))))
     texts))
 
-(defun create-symlink (link target)
-  (let ((l (ensure-path link)))
-    (%wrap (path-filesystem l)
-           (fs-create-symlink (path-filesystem l) (path-pathname l)
-                              (path-pathname (ensure-path target :filesystem (path-filesystem l)))))))
+(define-path-operation create-symlink fs-create-symlink (target)
+  :returns :path :same-filesystem (target)
+  :documentation "Make the path DESIGNATOR a symbolic link to TARGET (see FS-CREATE-SYMLINK).")
 
-(defun read-symlink (designator)
-  (let ((p (ensure-path designator)))
-    (%wrap (path-filesystem p)
-           (fs-read-symlink (path-filesystem p) (path-pathname p)))))
+(define-path-operation read-symlink fs-read-symlink () :returns :path)
 
 (defun %make-temp (filesystem directory prefix suffix kind)
   "A new temp KIND (:FILE / :DIRECTORY) made by this call: names from
@@ -566,10 +566,7 @@ on the local filesystem (mkstemp)."
        ;; Cleanup only: a failed rmtree must not replace BODY's own error.
        (ignore-errors (rmtree ,var :missing-ok t)))))
 
-(defun read-bytes (designator)
-  (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (fs-read-bytes (path-filesystem p) (path-pathname p)))))
+(define-path-operation read-bytes fs-read-bytes () :restarts t)
 
 (defun write-bytes (designator bytes &key append atomic expected-hash mode)
   "Write BYTES to DESIGNATOR. ATOMIC, EXPECTED-HASH or MODE go through

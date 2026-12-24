@@ -338,15 +338,11 @@ or invalid UTF-8 content."
 
 ;;; --- facade ----------------------------------------------------------------
 
-(defun read-range (designator start &optional end)
-  "Octets [START, END) of DESIGNATOR (see FS-READ-RANGE)."
-  (let ((p (ensure-path designator)))
-    (fs-read-range (path-filesystem p) (path-pathname p) start end)))
+(define-path-operation read-range fs-read-range (start &optional end)
+  :documentation "Octets [START, END) of DESIGNATOR (see FS-READ-RANGE).")
 
-(defun read-lines (designator &key (start 1) end)
-  "Lines START..END of DESIGNATOR, 1-based inclusive (see FS-READ-LINES)."
-  (let ((p (ensure-path designator)))
-    (fs-read-lines (path-filesystem p) (path-pathname p) :start start :end end)))
+(define-path-operation read-lines fs-read-lines (&key (start 1) end)
+  :documentation "Lines START..END of DESIGNATOR, 1-based inclusive (see FS-READ-LINES).")
 
 (defun open-path (designator &key (direction :input)
                                (element-type '(unsigned-byte 8))
@@ -363,13 +359,9 @@ or invalid UTF-8 content."
      (unwind-protect (progn ,@body)
        (close ,var))))
 
-(defun content-hash (designator)
-  (let ((p (ensure-path designator)))
-    (fs-content-hash (path-filesystem p) (path-pathname p))))
+(define-path-operation content-hash fs-content-hash ())
 
-(defun stat (designator &key (follow-symlinks t))
-  (let ((p (ensure-path designator)))
-    (fs-stat (path-filesystem p) (path-pathname p) :follow-symlinks follow-symlinks)))
+(define-path-operation stat fs-stat (&key (follow-symlinks t)))
 
 (defun grep (root pattern &rest keys &key ignore include regex case-insensitive max-results)
   "FS-GREP over ROOT; GREP-MATCH-PATH values are PATH objects."
@@ -391,10 +383,8 @@ or invalid UTF-8 content."
   (declare (ignore follow-symlinks))
   (%unsupported fs 'fs-file-identity pathname))
 
-(defun file-identity (designator &key (follow-symlinks t))
-  "FS-FILE-IDENTITY of DESIGNATOR: compare two with EQUAL, or use SAME-FILE-P."
-  (let ((p (ensure-path designator)))
-    (fs-file-identity (path-filesystem p) (path-pathname p) :follow-symlinks follow-symlinks)))
+(define-path-operation file-identity fs-file-identity (&key (follow-symlinks t))
+  :documentation "FS-FILE-IDENTITY of DESIGNATOR: compare two with EQUAL, or use SAME-FILE-P.")
 
 (defun same-file-p (a b)
   "True when A and B name the same file (Python's os.path.samefile): EQUAL

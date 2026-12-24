@@ -76,3 +76,12 @@
       (ok (null (funcall f c))))
     (ok (documentation 'invoke-create-file 'function))
     (ok (documentation 'with-auto-create-file 'function))))
+
+(deftest facade-operations-are-documented
+  "#121: facade functions made by the internal definer carry a docstring."
+  (dolist (f '(exists-p file-p directory-p symlink-p readable-p writable-p executable-p
+               file-size last-modified iterdir mkdir rmdir unlink touch rename-path
+               copy-path create-symlink read-symlink read-bytes resolve expanduser
+               normpath read-range read-lines content-hash stat file-identity set-mtime))
+    (ok (documentation f 'function) (string f)))
+  (ng (eq :external (nth-value 1 (find-symbol "DEFINE-PATH-OPERATION" :cl-stack-pathlib)))))
