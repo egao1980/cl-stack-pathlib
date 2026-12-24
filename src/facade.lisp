@@ -2,6 +2,14 @@
 
 ;;; Keyword-heavy facade — pathlib / NIO Path+Files DX over the filesystem protocol.
 
+(defmacro %alias-function (new old)
+  "Make NEW name OLD's function. Both keep OLD's docstring: ABCL drops a
+compiled function's docstring when (SETF FDEFINITION) gives it a second name."
+  `(let ((doc (documentation ',old 'function)))
+     (setf (fdefinition ',new) (fdefinition ',old))
+     (setf (documentation ',old 'function) doc
+           (documentation ',new 'function) doc)))
+
 (defun %fs (designator)
   (if (path-p designator) (path-filesystem designator) (%current-fs)))
 
@@ -91,7 +99,7 @@ on the same filesystem, :PATHS a list of them."
                                   (if absolute-root-p "/" "."))
                                  (t acc))))))
 
-(setf (fdefinition 'joinpath) (fdefinition 'join))
+(%alias-function joinpath join)
 
 (defun from-list (components &key (filesystem *filesystem*) absolute)
   (let* ((comps (mapcar #'string components))
@@ -153,14 +161,14 @@ Stops when PARENT is a fixed point (root), so broken backends cannot loop."
 (defun base (designator)
   (pathname-name (%pn designator)))
 
-(setf (fdefinition 'stem) (fdefinition 'base))
+(%alias-function stem base)
 
 (defun with-base (designator new-base)
   (let ((pn (%pn designator)))
     (with-name designator
                (make-pathname :name new-base :type (pathname-type pn) :defaults ""))))
 
-(setf (fdefinition 'with-stem) (fdefinition 'with-base))
+(%alias-function with-stem with-base)
 
 (defun extension (designator)
   (let ((type (pathname-type (%pn designator))))
@@ -185,7 +193,7 @@ Stops when PARENT is a fixed point (root), so broken backends cannot loop."
                (make-pathname :name (base designator) :type (if (plusp (length type)) type nil)
                               :defaults ""))))
 
-(setf (fdefinition 'with-suffix) (fdefinition 'with-extension))
+(%alias-function with-suffix with-extension)
 
 (defun add-extension (designator new-ext)
   (let* ((ext (string-left-trim "." (string new-ext)))
@@ -368,7 +376,7 @@ descended."
 
 (define-path-operation unlink fs-unlink (&key (missing-ok nil)) :restarts t)
 
-(setf (fdefinition 'delete-path) (fdefinition 'unlink))
+(%alias-function delete-path unlink)
 
 (define-path-operation touch fs-touch (&key (exist-ok t)) :restarts t :returns :path)
 

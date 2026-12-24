@@ -638,7 +638,7 @@ symlinks to directories included."
 refuses (permission denied, I/O error) is a PATH-ERROR with the OS condition
 as CAUSE."
   (handler-case (values (%local-files dir) (%local-subdirectories dir))
-    ((or file-error #+sbcl sb-posix:syscall-error) (e)
+    ((or file-error #+sbcl sb-posix:syscall-error #+abcl java:java-exception) (e)
       (error 'path-error :filesystem fs :path dir
                          :message "cannot read directory" :cause e))))
 

@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.25.1"
+  :version "0.25.2"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -62,7 +62,7 @@
 
 (defsystem "cl-stack-pathlib/tests"
   :depends-on ("cl-stack-pathlib" "cl-stack-pathlib/journal-suite"
-               "cl-stack-pathlib/clone-suite" "rove" "rove-fixtures"
+               "cl-stack-pathlib/clone-suite" (:version "rove" "0.15.1") "rove-fixtures"
                "buffer-protocol"
                (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
@@ -124,5 +124,11 @@
                (:file "backend-protocol-test")
                (:file "lock-mmap-test"))
   :perform (test-op (o c)
-                    (unless (symbol-call :rove :run c)
-                      (error "tests failed for ~A" (component-name c)))))
+                    ;; A run that finds no tests fails (#141: the ABCL leg ran 0 tests).
+                    (let ((no-tests (find-symbol* '#:no-tests-found '#:rove)))
+                      (handler-bind ((warning (lambda (w)
+                                                (when (typep w no-tests)
+                                                  (error "no tests ran for ~A: ~A"
+                                                         (component-name c) w)))))
+                        (unless (symbol-call :rove :run c)
+                          (error "tests failed for ~A" (component-name c)))))))
