@@ -283,24 +283,6 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
       (flet ((by-name (list) (sort list #'string< :key #'namestring)))
         (values (by-name files) (by-name dirs))))))
 
-(defmethod fs-parse ((fs local-filesystem) designator &key directory)
-  (let ((pn (etypecase designator
-              (pathname (%canonical-pathname designator))
-              (string (%parse-posix designator))
-              (path (path-pathname designator)))))
-    (if directory (%ensure-directory-pathname pn) pn)))
-
-(defmethod fs-join ((fs local-filesystem) base relative)
-  (uiop:merge-pathnames*
-   (fs-parse fs relative)
-   (%ensure-directory-pathname (fs-parse fs base))))
-
-(defmethod fs-parent ((fs local-filesystem) pathname)
-  (%logical-parent (fs-parse fs pathname)))
-
-(defmethod fs-name ((fs local-filesystem) pathname)
-  (%file-namestring* (fs-parse fs pathname)))
-
 (defmethod fs-absolute ((fs local-filesystem) pathname &key (defaults (uiop:getcwd)))
   (let ((pn (fs-parse fs pathname))
         (base (%ensure-directory-pathname (fs-parse fs defaults))))
@@ -320,17 +302,6 @@ UIOP TRUENAMIZE alone is not enough — it succeeds for missing leaves."
                                     :allow-ignore nil))
           (t (or (handler-case (uiop:truenamize abs)
                    (file-error () abs)) abs)))))
-
-(defmethod fs-normpath ((fs local-filesystem) pathname)
-  "Collapse `.` / `..` in PATHNAME (NIO normalize / pathlib-ish)."
-  (let ((pn (fs-parse fs pathname)))
-    (multiple-value-bind (abs? stack dir?) (%collapse-dot-segments pn)
-      (fs-parse fs
-                (cond ((and abs? (null stack)) "/")
-                      (abs? (format nil "/~{~A~^/~}" stack))
-                      ((null stack) ".")
-                      (t (format nil "~{~A~^/~}" stack)))
-                :directory dir?))))
 
 (defun %passwd-home (username)
   (with-open-file (in "/etc/passwd" :if-does-not-exist nil)
@@ -623,20 +594,8 @@ as CAUSE."
     (multiple-value-bind (files dirs) (%local-children fs dir)
       (append files dirs))))
 
-(defmethod fs-walk ((fs local-filesystem) pathname &key (top-down t) (follow-symlinks nil) ignore limit)
-  "A directory that cannot be read signals PATH-ERROR with the restart
-CONTINUE: walk on with it as empty."
-  (let ((root (%ensure-directory-pathname (fs-absolute fs pathname))))
-    (%walk-tree fs root
-                (lambda (dir)
-                  (let ((dir (%ensure-directory-pathname dir)))
-                    (restart-case (%local-children fs dir)
-                      (continue ()
-                        :report (lambda (s) (format s "Skip the unreadable directory ~A" dir))
-                        (values nil nil)))))
-                :top-down top-down :follow-symlinks follow-symlinks
-                :ignored-p (%ignore-predicate fs root ignore)
-                :limit limit)))
+(defmethod fs-list-directory ((fs local-filesystem) directory)
+  (%local-children fs (%ensure-directory-pathname directory)))
 
 #+abcl
 (defun %abcl-mkdir (namestring mode)
@@ -677,6 +636,15 @@ could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
 
 (defmethod fs-mkdir ((fs local-filesystem) pathname &key (parents t) (exist-ok t))
   (let ((dir (fs-parse fs pathname :directory t)))
+    (unless (fs-directory-p fs dir)
+      (let ((leaf (uiop:parse-native-namestring (%link-namestring fs dir))))
+        ;; A file or a dangling link is there: mkdir(2) fails with EEXIST.
+        (when (or (fs-exists-p fs leaf) (fs-symlink-p fs leaf))
+          (restart-case (error 'path-exists-error :filesystem fs :path dir
+                                                  :message "a file is in the way")
+            (continue ()
+              :report (lambda (s) (format s "Keep the existing path ~A" dir))
+              (return-from fs-mkdir dir))))))
     (when (fs-directory-p fs dir)
       (unless exist-ok
         (restart-case (error 'path-exists-error :filesystem fs :path dir)
@@ -1104,11 +1072,11 @@ the pathname was built directly from its components."
         (merge-pathnames (make-pathname :name name :type (string-left-trim "." suffix)) dir)
         (merge-pathnames (make-pathname :name name) dir))))
 
-(defmethod %fs-create-temp ((fs local-filesystem) pathname kind)
+(defmethod fs-create-exclusive ((fs local-filesystem) pathname kind)
   "As mkstemp / mkdtemp (#90): create PATHNAME exclusively, a file with mode
 0600 (open O_CREAT|O_EXCL) or a directory with mode 0700 (mkdir(2)), the
 umask applied. NIL when anything, a link included, is already there."
-  (flet ((taken () (return-from %fs-create-temp nil)))
+  (flet ((taken () (return-from fs-create-exclusive nil)))
     (when (%local-present-p fs pathname) (taken))
     (let ((parent (uiop:pathname-parent-directory-pathname
                    (%ensure-directory-pathname pathname))))

@@ -534,7 +534,7 @@ dangling or not, is removed itself, never followed (#87)."
 FS-MAKE-TEMP until %FS-CREATE-TEMP makes one (#90)."
   (loop repeat 100
         for pn = (fs-make-temp filesystem :directory directory :prefix prefix :suffix suffix)
-        when (%fs-create-temp filesystem pn kind)
+        when (fs-create-exclusive filesystem pn kind)
           return (if (eq kind :directory) (fs-parse filesystem pn :directory t) pn)
         finally (error 'path-error :filesystem filesystem :path directory
                                    :message "no free temp name")))

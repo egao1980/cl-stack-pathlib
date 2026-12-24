@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.22.0"
+  :version "0.23.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -110,7 +110,8 @@
                (:file "beneath-test")
                (:file "beneath-check-test")
                (:file "command-line-test")
-               (:file "handler-test"))
+               (:file "handler-test")
+               (:file "backend-protocol-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))

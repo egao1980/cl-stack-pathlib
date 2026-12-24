@@ -57,11 +57,16 @@
 (defgeneric fs-join (fs base relative)
   (:documentation "Join BASE with a single RELATIVE component/path."))
 
-(defgeneric fs-parent (fs pathname))
-(defgeneric fs-name (fs pathname))
+(defgeneric fs-parent (fs pathname)
+  (:documentation "Logical parent of PATHNAME (no filesystem access). The default is
+POSIX path shape; a backend with other syntax specializes it."))
+(defgeneric fs-name (fs pathname)
+  (:documentation "Final component of PATHNAME as a string (no filesystem access)."))
 (defgeneric fs-absolute (fs pathname &key defaults))
 (defgeneric fs-resolve (fs pathname &key strict))
-(defgeneric fs-normpath (fs pathname))
+(defgeneric fs-normpath (fs pathname)
+  (:documentation "PATHNAME with `.` and `..` collapsed lexically (no filesystem
+access, links not resolved), as Python's os.path.normpath."))
 (defgeneric fs-expanduser (fs pathname))
 
 (defgeneric fs-exists-p (fs pathname))
@@ -75,6 +80,13 @@
 (defgeneric fs-last-modified (fs pathname))
 
 (defgeneric fs-iterdir (fs pathname))
+
+(defgeneric fs-list-directory (fs directory)
+  (:documentation "(values files subdirectories) of DIRECTORY, the children FS-WALK
+visits: a link to a directory is a subdirectory, any other entry (a dangling
+link included) a file. The default splits FS-ITERDIR with FS-DIRECTORY-P; a
+backend that reads both at once specializes it. A directory that cannot be
+read signals PATH-ERROR."))
 (defgeneric fs-glob (fs pathname pattern &key recursive ignore)
   (:documentation "Paths under PATHNAME matching the glob PATTERN: fnmatch
 syntax on each \"/\"-separated segment (\"*\", \"?\", \"[a-z]\", \"[!x]\",
@@ -231,15 +243,53 @@ that loads one specializes this."))
   (declare (ignore directory prefix suffix))
   (%unsupported fs 'fs-make-temp nil))
 
-(defgeneric %fs-create-temp (fs pathname kind)
-  (:documentation "Make PATHNAME (a name FS-MAKE-TEMP picked) as a fresh KIND,
-:FILE or :DIRECTORY, private to this user where the backend has modes. NIL
-when something is already there: the caller picks another name. Never adopts
-an existing file, directory or link."))
+(defclass read-only-filesystem (filesystem) ()
+  (:documentation "Mixin for a backend that cannot change its tree: FS-MKDIR,
+FS-RMDIR, FS-UNLINK, FS-TOUCH, FS-RENAME, FS-COPY, FS-WRITE-BYTES and
+FS-MAKE-TEMP signal UNSUPPORTED-OPERATION."))
 
-(defmethod %fs-create-temp ((fs filesystem) pathname kind)
+(defmethod fs-mkdir ((fs read-only-filesystem) pathname &key parents exist-ok)
+  (declare (ignore parents exist-ok))
+  (%unsupported fs 'fs-mkdir pathname))
+
+(defmethod fs-rmdir ((fs read-only-filesystem) pathname)
+  (%unsupported fs 'fs-rmdir pathname))
+
+(defmethod fs-unlink ((fs read-only-filesystem) pathname &key missing-ok)
+  (declare (ignore missing-ok))
+  (%unsupported fs 'fs-unlink pathname))
+
+(defmethod fs-touch ((fs read-only-filesystem) pathname &key exist-ok)
+  (declare (ignore exist-ok))
+  (%unsupported fs 'fs-touch pathname))
+
+(defmethod fs-rename ((fs read-only-filesystem) source target &key replace)
+  (declare (ignore target replace))
+  (%unsupported fs 'fs-rename source))
+
+(defmethod fs-copy ((fs read-only-filesystem) source target &key replace)
+  (declare (ignore target replace))
+  (%unsupported fs 'fs-copy source))
+
+(defmethod fs-write-bytes ((fs read-only-filesystem) pathname bytes &key append if-exists if-does-not-exist)
+  (declare (ignore bytes append if-exists if-does-not-exist))
+  (%unsupported fs 'fs-write-bytes pathname))
+
+(defmethod fs-make-temp ((fs read-only-filesystem) &key directory prefix suffix)
+  (declare (ignore directory prefix suffix))
+  (%unsupported fs 'fs-make-temp nil))
+
+(defgeneric fs-create-exclusive (fs pathname kind)
+  (:documentation "Make PATHNAME (a name FS-MAKE-TEMP picked) as a fresh KIND,
+:FILE or :DIRECTORY, private to this user where the backend has modes (the
+mkstemp / mkdtemp step of MAKE-TEMP-FILE and MAKE-TEMP-DIRECTORY). NIL when
+something is already there: the caller picks another name. Never adopts an
+existing file, directory or link. The default checks, then creates; a backend
+with an atomic exclusive create specializes it."))
+
+(defmethod fs-create-exclusive ((fs filesystem) pathname kind)
   (when (or (fs-symlink-p fs pathname) (fs-exists-p fs pathname))
-    (return-from %fs-create-temp nil))
+    (return-from fs-create-exclusive nil))
   (handler-case
       (ecase kind
         (:file (fs-touch fs pathname :exist-ok nil) t)

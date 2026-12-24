@@ -104,24 +104,6 @@ taken from the real parent (the leaf is kept, as lstat(2) does)."
   "Table key of what PATHNAME finally refers to (every symlink resolved)."
   (%mem-follow-symlink fs (%mem-key fs pathname)))
 
-(defmethod fs-parse ((fs memory-filesystem) designator &key directory)
-  (let ((pn (etypecase designator
-              (pathname (%canonical-pathname designator))
-              (string (%parse-posix designator))
-              (path (path-pathname designator)))))
-    (if directory (%ensure-directory-pathname pn) pn)))
-
-(defmethod fs-join ((fs memory-filesystem) base relative)
-  (uiop:merge-pathnames*
-   (fs-parse fs relative)
-   (%ensure-directory-pathname (fs-parse fs base))))
-
-(defmethod fs-parent ((fs memory-filesystem) pathname)
-  (%logical-parent (fs-parse fs pathname)))
-
-(defmethod fs-name ((fs memory-filesystem) pathname)
-  (%file-namestring* (fs-parse fs pathname)))
-
 (defmethod fs-absolute ((fs memory-filesystem) pathname &key (defaults nil))
   (let ((pn (fs-parse fs pathname))
         (base (fs-parse fs (or defaults (memory-fs-cwd fs)) :directory t)))
@@ -147,17 +129,7 @@ taken from the real parent (the leaf is kept, as lstat(2) does)."
                                      :message "path does not exist"
                                      :allow-create-file t
                                      :allow-create-directory t
-                                     :allow-ignore nil))))))(defmethod fs-normpath ((fs memory-filesystem) pathname)
-  (let ((pn (fs-parse fs pathname)))
-    (multiple-value-bind (abs? stack dir?) (%collapse-dot-segments pn)
-      (fs-parse fs
-                (cond ((and abs? (null stack)) "/")
-                      (abs? (format nil "/~{~A~^/~}" stack))
-                      ((null stack) ".")
-                      (t (format nil "~{~A~^/~}" stack)))
-                :directory dir?))))
-
-(defmethod fs-expanduser ((fs memory-filesystem) pathname)
+                                     :allow-ignore nil))))))(defmethod fs-expanduser ((fs memory-filesystem) pathname)
   (let* ((pn (fs-parse fs pathname))
          (s (or (uiop:unix-namestring pn) "")))
     (if (and (plusp (length s)) (char= (char s 0) #\~))
@@ -245,24 +217,18 @@ named under PATHNAME as given."
              (memory-fs-root fs))
     (nreverse out)))
 
-(defmethod fs-walk ((fs memory-filesystem) pathname &key (top-down t) follow-symlinks ignore limit)
-  (let ((root (fs-absolute fs pathname)))
-    (%walk-tree fs root
-                (lambda (dir)
-                  ;; A link is listed under DIRS when it leads to a directory,
-                  ;; otherwise (file or dangling link) under FILES, as on local.
-                  (let ((files '()) (dirs '()))
-                    (dolist (e (fs-iterdir fs dir))
-                      (if (eq :dir (gethash (handler-case (%mem-real-key fs e)
-                                              ;; A link loop leads nowhere: listed as a file.
-                                              (symlink-loop () nil))
-                                            (memory-fs-root fs)))
-                          (push e dirs)
-                          (push e files)))
-                    (values (nreverse files) (nreverse dirs))))
-                :top-down top-down :follow-symlinks follow-symlinks
-                :ignored-p (%ignore-predicate fs root ignore)
-                :limit limit)))
+(defmethod fs-list-directory ((fs memory-filesystem) directory)
+  ;; A link is listed under DIRS when it leads to a directory, otherwise
+  ;; (file or dangling link) under FILES, as on local.
+  (let ((files '()) (dirs '()))
+    (dolist (e (fs-iterdir fs directory))
+      (if (eq :dir (gethash (handler-case (%mem-real-key fs e)
+                              ;; A link loop leads nowhere: listed as a file.
+                              (symlink-loop () nil))
+                            (memory-fs-root fs)))
+          (push e dirs)
+          (push e files)))
+    (values (nreverse files) (nreverse dirs))))
 
 (defmethod fs-mkdir ((fs memory-filesystem) pathname &key (parents t) (exist-ok t))
   (let* ((abs (%ensure-directory-pathname (fs-absolute fs pathname)))

@@ -153,6 +153,26 @@ LIMIT the whole tree is walked depth-first in TOP-DOWN / bottom-up order."
 
 ;;; --- glob ------------------------------------------------------------------------
 
+(defmethod fs-list-directory ((fs filesystem) directory)
+  (let ((entries (fs-iterdir fs directory)))
+    (values (remove-if (lambda (p) (fs-directory-p fs p)) entries)
+            (remove-if-not (lambda (p) (fs-directory-p fs p)) entries))))
+
+(defmethod fs-walk ((fs filesystem) pathname &key (top-down t) follow-symlinks ignore limit)
+  "Every backend's walk, over FS-LIST-DIRECTORY. A directory that cannot be
+read signals PATH-ERROR with the restart CONTINUE: walk on with it as empty."
+  (let ((root (%ensure-directory-pathname (fs-absolute fs pathname))))
+    (%walk-tree fs root
+                (lambda (dir)
+                  (let ((dir (%ensure-directory-pathname dir)))
+                    (restart-case (fs-list-directory fs dir)
+                      (continue ()
+                        :report (lambda (s) (format s "Skip the unreadable directory ~A" dir))
+                        (values nil nil)))))
+                :top-down top-down :follow-symlinks follow-symlinks
+                :ignored-p (%ignore-predicate fs root ignore)
+                :limit limit)))
+
 (defmethod fs-glob ((fs filesystem) pathname pattern &key recursive ignore)
   "Entries under PATHNAME whose path relative to it matches PATTERN, files and
 directories alike, as paths under PATHNAME (links are not resolved, and

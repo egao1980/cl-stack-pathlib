@@ -372,4 +372,11 @@
    #:iterdir-beneath
    #:write-bytes-beneath
    #:write-text-beneath
-   #:resolve-command-line))
+   #:resolve-command-line
+   #:fs-list-directory
+   #:read-only-filesystem
+   #:fs-create-exclusive
+   #:fs-set-executable
+   #:fs-copy-file-content
+   #:fs-beneath-refuses-links-p
+   #:unsupported-operation-operation))

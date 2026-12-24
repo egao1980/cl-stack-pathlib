@@ -328,10 +328,11 @@ sees."
 
 ;;; --- the per-file primitives ------------------------------------------------------
 
-(defgeneric %copy-regular-file (fs source destination)
-  (:documentation "Internal: write the content of the regular file SOURCE to
-the absent DESTINATION, whose directory exists (the :COPY rung). Content only;
-metadata is %APPLY-FILE-METADATA's.")
+(defgeneric fs-copy-file-content (fs source destination)
+  (:documentation "Write the content of the regular file SOURCE to the absent
+DESTINATION, whose directory exists (the :COPY rung of CLONE-TREE /
+CLONE-FILE). Content only; metadata is applied after. The default reads the
+whole file with FS-READ-BYTES; a backend specializes it to stream.")
   (:method ((fs filesystem) source destination)
     (fs-write-bytes fs destination (fs-read-bytes fs source))
     t))
@@ -339,7 +340,7 @@ metadata is %APPLY-FILE-METADATA's.")
 (defconstant +clone-copy-chunk+ (* 1024 1024)
   "Octets per read and write of the local :COPY rung.")
 
-(defmethod %copy-regular-file ((fs local-filesystem) source destination)
+(defmethod fs-copy-file-content ((fs local-filesystem) source destination)
   ;; Streamed in chunks of at most 1 MiB: a large file is never whole in memory.
   (let ((buf (make-array +clone-copy-chunk+ :element-type '(unsigned-byte 8)))
         (in-pn (fs-parse fs source)))
@@ -373,7 +374,7 @@ or :COPY). → (values :CLONED nil) or (values :COPIED fallback-reason), the
 reason NIL on the :COPY rung. USE-COPY is established around every CLONE-FILE
 call; any other condition propagates."
   (if (eq m :copy)
-      (progn (%copy-regular-file fs source destination)
+      (progn (fs-copy-file-content fs source destination)
              (values :copied nil))
       (multiple-value-bind (ok reason)
           (restart-case (funcall (%clone-mechanism-clone-file m) fs source destination)
@@ -384,7 +385,7 @@ call; any other condition propagates."
             (values :cloned nil)
             ;; RESTART-CASE has unwound: the copy runs outside the handler.
             (progn (%remove-partial fs destination)
-                   (%copy-regular-file fs source destination)
+                   (fs-copy-file-content fs source destination)
                    (values :copied (or reason :clone-failed)))))))
 
 (defun %clone-report (fs source destination m reason cloned copied fallbacks)
