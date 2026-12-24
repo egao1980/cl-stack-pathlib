@@ -36,10 +36,8 @@ the destination as it was before the call.")
                      (clone-error-mechanism c) (path-error-path c)
                      (clone-error-operation c) (clone-error-code c)))))
 
-(defun invoke-use-copy (&optional condition)
-  "Invoke the USE-COPY restart (copy the file instead of cloning it), if any."
-  (let ((r (find-restart 'use-copy condition)))
-    (when r (invoke-restart r))))
+(define-path-restart use-copy
+    :documentation "copy the file instead of cloning it")
 
 ;;; --- the report ------------------------------------------------------------------
 

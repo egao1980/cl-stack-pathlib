@@ -165,64 +165,51 @@ WITH-AUTO-CREATE-PARENTS cannot loop."
         value))))
 ;;; --- handler sugar ---------------------------------------------------------
 
-(defun invoke-create-parents (&optional condition)
-  (let ((r (find-restart 'create-parents condition)))
-    (when r (invoke-restart r))))
+(defmacro define-path-restart (name &key auto documentation)
+  "Define INVOKE-<NAME>: invoke the restart NAME visible for an optional
+condition, NIL when none is active. AUTO, a condition type, also defines
+AUTO-<NAME> (a HANDLER-BIND function: invoke the restart, or decline by
+returning) and WITH-AUTO-<NAME> (run the body with that handler around
+WITH-PATH-RESTARTS). DOCUMENTATION says what the restart does."
+  (flet ((sym (prefix) (intern (concatenate 'string prefix (symbol-name name))
+                               (symbol-package name))))
+    (let ((invoke (sym "INVOKE-"))
+          (auto-fn (sym "AUTO-"))
+          (with-auto (sym "WITH-AUTO-")))
+      `(progn
+         (defun ,invoke (&optional condition)
+           ,(format nil "Invoke the ~A restart (~A), if one is active for CONDITION; else NIL."
+                    name documentation)
+           (let ((r (find-restart ',name condition)))
+             (when r (invoke-restart r))))
+         ,@(when auto
+             `((defun ,auto-fn (condition)
+                 ,(format nil "HANDLER-BIND function for ~(~A~): invoke ~A when available, else decline."
+                          auto name)
+                 (,invoke condition))
+               (defmacro ,with-auto (&body body)
+                 ,(format nil "Run BODY under WITH-PATH-RESTARTS; on ~(~A~) invoke ~A (~A)."
+                          auto name documentation)
+                 (list 'handler-bind (list (list ',auto (list 'function ',auto-fn)))
+                       (list* 'with-path-restarts body)))))))))
 
-(defun invoke-create-file (&optional condition)
-  (let ((r (find-restart 'create-file condition)))
-    (when r (invoke-restart r))))
+(define-path-restart create-parents :auto missing-parent
+  :documentation "create the missing parent directories, then retry")
 
-(defun invoke-create-directory (&optional condition)
-  (let ((r (find-restart 'create-directory condition)))
-    (when r (invoke-restart r))))
+(define-path-restart create-file :auto path-not-found
+  :documentation "create an empty file at the path, then retry")
 
-(defun invoke-overwrite (&optional condition)
-  (let ((r (find-restart 'overwrite condition)))
-    (when r (invoke-restart r))))
+(define-path-restart create-directory
+    :documentation "create the missing directory, then retry")
 
-(defun invoke-ignore-missing (&optional condition)
-  (let ((r (find-restart 'ignore-missing condition)))
-    (when r (invoke-restart r))))
+(define-path-restart overwrite :auto path-exists-error
+  :documentation "replace the target")
 
-(defun invoke-use-current (&optional condition)
-  (let ((r (find-restart 'use-current condition)))
-    (when r (invoke-restart r))))
+(define-path-restart ignore-missing :auto path-not-found
+  :documentation "treat the missing path as success")
 
-(defun invoke-retry (&optional condition)
-  (let ((r (find-restart 'retry condition)))
-    (when r (invoke-restart r))))
+(define-path-restart use-current
+    :documentation "keep the current content, write nothing")
 
-(defun auto-create-parents (condition)
-  "HANDLER-BIND function: invoke CREATE-PARENTS when available, else decline."
-  (invoke-create-parents condition))
-
-(defun auto-create-file (condition)
-  "HANDLER-BIND function: invoke CREATE-FILE when available, else decline."
-  (invoke-create-file condition))
-
-(defun auto-overwrite (condition)
-  "HANDLER-BIND function: invoke OVERWRITE (replace the target) when
-available, else decline."
-  (invoke-overwrite condition))
-
-(defun auto-ignore-missing (condition)
-  "HANDLER-BIND function: invoke IGNORE-MISSING when available, else decline."
-  (invoke-ignore-missing condition))
-
-(defmacro with-auto-create-parents (&body body)
-  "On MISSING-PARENT with CREATE-PARENTS, create parents + retry."
-  `(handler-bind ((missing-parent #'auto-create-parents))
-     (with-path-restarts ,@body)))
-
-(defmacro with-auto-create-file (&body body)
-  `(handler-bind ((path-not-found #'auto-create-file))
-     (with-path-restarts ,@body)))
-
-(defmacro with-auto-overwrite (&body body)
-  `(handler-bind ((path-exists-error #'auto-overwrite))
-     (with-path-restarts ,@body)))
-
-(defmacro with-auto-ignore-missing (&body body)
-  `(handler-bind ((path-not-found #'auto-ignore-missing))
-     (with-path-restarts ,@body)))
+(define-path-restart retry
+    :documentation "re-run the path operation")

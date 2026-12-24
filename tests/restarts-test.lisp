@@ -65,3 +65,14 @@
                               (invoke-restart 'use-value #(9 9)))))
               (read-bytes "/absent"))))
       (ok (equalp got #(9 9))))))
+
+(deftest invoke-helpers-without-their-restart
+  "#120: every exported INVOKE-* returns NIL when its restart is not active."
+  (let ((c (make-condition 'path-error :path "x")))
+    (dolist (f (list #'invoke-create-parents #'invoke-create-file #'invoke-create-directory
+                     #'invoke-overwrite #'invoke-ignore-missing #'invoke-use-current
+                     #'invoke-retry #'invoke-skip-path #'invoke-abort-commit #'invoke-use-copy))
+      (ok (null (funcall f)))
+      (ok (null (funcall f c))))
+    (ok (documentation 'invoke-create-file 'function))
+    (ok (documentation 'with-auto-create-file 'function))))

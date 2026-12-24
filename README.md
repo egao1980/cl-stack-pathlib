@@ -177,6 +177,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.23.2:** the `invoke-*`, `auto-*` and `with-auto-*` restart helpers come from one internal definer, so each has a docstring and the same decline rule (#120). Names unchanged.
+
 **0.23.1:** a compare-and-swap `write-text-beneath` takes the target's mode from the check's own inspection instead of reading it again, and a target that cannot be opened keeps its mode through an lstat by the directory's path only while that path still names the directory the walk holds; otherwise the walk retries (#107).
 
 **0.23.0:** a backend implements primitives and the protocol owns the rest (#116). `fs-parse`, `fs-join`, `fs-parent`, `fs-name` and `fs-normpath` have POSIX default methods on `filesystem`. `fs-walk` has one default method over the new `fs-list-directory` (`(values files subdirectories)`; default: `fs-iterdir` split by `fs-directory-p`), so every backend's walk offers `continue` for an unreadable directory. `read-only-filesystem` is a mixin whose mutating methods signal `unsupported-operation`; the condition names the generic in `unsupported-operation-operation`; `zip-filesystem` uses it. Extension points are exported: `fs-create-exclusive` (was `%fs-create-temp`), `fs-set-executable`, `fs-copy-file-content` and `fs-beneath-refuses-links-p`. Local `mkdir` where a file or dangling link is in the way signals `path-exists-error` (restart `continue`), as memory does.
