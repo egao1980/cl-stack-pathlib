@@ -388,10 +388,20 @@ signals a PATH-ERROR."
     (t
      (error 'path-error :filesystem fs :path resolved
                         :message "not a regular file (a pipe, socket or device)"))))
+(defun %beneath-same-directory-p (dirfd dir)
+  "True when the path DIR still names the directory DIRFD holds (same device
+and inode), so a lookup by that path stays in it."
+  (handler-case
+      (let ((held (sb-posix:fstat dirfd))
+            (named (sb-posix:lstat dir)))
+        (and (= (sb-posix:stat-dev held) (sb-posix:stat-dev named))
+             (= (sb-posix:stat-ino held) (sb-posix:stat-ino named))))
+    (sb-posix:syscall-error () nil)))
 (defun %beneath-target-mode (fs dirfd name resolved)
   "Permission bits of the regular file NAME in DIRFD, or NIL when missing.
 Never reads its contents; a file that cannot be opened is lstat(2)ed by the
-directory's own path (metadata only)."
+directory's own path (metadata only), checked before and after to still name
+the directory DIRFD holds: a swapped ancestor retries the walk."
   (let ((fd (%beneath-openat dirfd name (logior sb-posix:o-rdonly
                                                 sb-posix:o-nofollow
                                                 sb-posix:o-nonblock))))
@@ -400,6 +410,8 @@ directory's own path (metadata only)."
           ((minusp fd)
            (let ((dir (%beneath-fd-path dirfd)))
              (unless dir (%beneath-fail fs resolved "open" (- fd)))
+             (unless (%beneath-same-directory-p dirfd dir)
+               (throw '%beneath-retry :retry))
              (let ((stat (handler-case
                              (sb-posix:lstat (format nil "~A/~A" dir name))
                            (sb-posix:syscall-error (e)
@@ -407,6 +419,8 @@ directory's own path (metadata only)."
                                  (return-from %beneath-target-mode nil)
                                  (%beneath-fail fs resolved "stat"
                                                 (sb-posix:syscall-errno e)))))))
+               (unless (%beneath-same-directory-p dirfd dir)
+                 (throw '%beneath-retry :retry))
                (%beneath-regular-mode fs resolved stat))))
           (t
            (unwind-protect
@@ -445,7 +459,7 @@ write reads an existing target to hash it for compare-and-swap.")
                     (when fd
                       (let ((existing-mode (logand (sb-posix:stat-mode stat) #o7777)))
                         (values (%beneath-hash-fd fd) existing-mode)))))
-                (write-it (&optional inspected-mode inspected-p)
+                (write-it (&optional (inspected-mode nil inspected-p))
                   (let* ((current-mode (if inspected-p
                                            inspected-mode
                                            (%beneath-target-mode fs dirfd name resolved)))

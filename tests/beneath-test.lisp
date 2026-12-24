@@ -254,6 +254,37 @@ sub, out-file -> OUTSIDE/secret.txt, out-dir -> OUTSIDE, out-rel ->
                 (when (unix-modes-p)
                   (ok (= #o604 (file-stat-mode (stat p))))))))))))
 
+(deftest beneath-write-mode-paths
+  "#107: a matching CAS takes the mode from its own inspection; an unreadable
+target keeps its mode through the dirfd-checked lstat fallback."
+  (if (or (not (links-followed-p :local)) (not (unix-modes-p)))
+      (skip "needs the local beneath walk (SBCL on macOS/Linux) and unix modes")
+      (with-backend (root :local)
+        (let ((p (join root "f.txt"))
+              (mode-reads 0))
+          (write-text p "old")
+          (fs-chmod (path-filesystem p) (path-pathname p) #o640)
+          #+sbcl
+          (sb-int:encapsulate 'cl-stack-pathlib::%beneath-target-mode 'count-reads
+                              (lambda (f &rest args) (incf mode-reads) (apply f args)))
+          (unwind-protect
+               (progn
+                 (write-text-beneath root "f.txt" "cas"
+                                     :expected-hash (octets-hash (utf8-encode "old")))
+                 (ok (zerop mode-reads) "the CAS inspection's mode is reused")
+                 (ok (= #o640 (file-stat-mode (stat p))))
+                 (write-text-beneath root "f.txt" "plain")
+                 (ok (= 1 mode-reads) "a plain write reads the mode once"))
+            #+sbcl
+            (sb-int:unencapsulate 'cl-stack-pathlib::%beneath-target-mode 'count-reads))
+          (fs-chmod (path-filesystem p) (path-pathname p) #o200)
+          (unwind-protect
+               (progn
+                 (write-text-beneath root "f.txt" "unreadable")
+                 (ok (= #o200 (file-stat-mode (stat p))) "mode kept without opening"))
+            (fs-chmod (path-filesystem p) (path-pathname p) #o644))
+          (ok (string= "unreadable" (read-text p)))))))
+
 (deftest beneath-refuses-special-files
   (if (uiop:os-windows-p)
       (skip "no FIFOs on Windows")
