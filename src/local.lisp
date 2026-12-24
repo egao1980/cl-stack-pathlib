@@ -63,9 +63,10 @@
     (ffi:c-inline (mask) (:int) :int "(int)umask((mode_t)#0)" :one-liner t))
   (defun %ecl-eloop ()
     (ffi:c-inline () () :int "ELOOP" :one-liner t))
-  (defun %ecl-access-x-p (namestring)
+  (defun %ecl-access-p (namestring mode)
+    "access(2) of NAMESTRING for MODE (R_OK 4, W_OK 2, X_OK 1, or'ed)."
     (let ((namestring (%ecl-c namestring)))
-      (ffi:c-inline (namestring) (:cstring) :bool "access(#0, X_OK) == 0" :one-liner t)))
+      (ffi:c-inline (namestring mode) (:cstring :int) :bool "access(#0, #1) == 0" :one-liner t)))
   (defun %ecl-mkdir (namestring mode)
     (let ((namestring (%ecl-c namestring)))
       (ffi:c-inline (namestring mode) (:cstring :int) :bool
@@ -394,47 +395,80 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
   (and (ignore-errors (%abcl-symlink-p (%link-namestring fs pathname))) t)
   #-(or sbcl ecl (and ccl unix) abcl) nil)
 
-(defmethod fs-readable-p ((fs local-filesystem) pathname)
-  ;; CCL and ABCL cannot OPEN a directory: ask access(2) / Files.isReadable.
+(defun %access-p (namestring mode)
+  "May this process access NAMESTRING for MODE (R_OK 4, W_OK 2, X_OK 1,
+or'ed)? access(2) on unix, java.nio Files on ABCL; :UNKNOWN elsewhere.
+Never opens the file: a FIFO or device answers at once."
+  #+(and sbcl unix)
+  (handler-case (progn (sb-posix:access namestring mode) t)
+    (sb-posix:syscall-error () nil))
+  #+(and ecl unix)
+  (%ecl-access-p namestring mode)
   #+(and ccl unix)
-  (and (ignore-errors (%ccl-access-p (%native (fs-parse fs pathname)) 4)) t)
+  (%ccl-access-p namestring mode)
   #+abcl
-  (and (ignore-errors (java:jstatic "isReadable" "java.nio.file.Files"
-                                    (%abcl-path (%native (fs-parse fs pathname)))))
-       t)
-  #-(or (and ccl unix) abcl)
-  (ignore-errors
-    (with-open-file (s (fs-parse fs pathname) :direction :input :if-does-not-exist nil)
-      (and s t))))
+  (handler-case
+      (let ((p (%abcl-path namestring)))
+        (and (or (not (logtest mode 4)) (java:jstatic "isReadable" "java.nio.file.Files" p))
+             (or (not (logtest mode 2)) (java:jstatic "isWritable" "java.nio.file.Files" p))
+             (or (not (logtest mode 1)) (java:jstatic "isExecutable" "java.nio.file.Files" p))
+             t))
+    (java:java-exception () nil))
+  #-(or (and sbcl unix) (and ecl unix) (and ccl unix) abcl)
+  (progn namestring mode :unknown))
 
-(defmethod fs-writable-p ((fs local-filesystem) pathname)
-  (let ((pn (fs-parse fs pathname)))
-    (or (ignore-errors
+(defmethod fs-readable-p ((fs local-filesystem) pathname)
+  (let ((answer (%access-p (%native (fs-parse fs pathname)) 4)))
+    (if (eq answer :unknown)
+        (handler-case
+            (with-open-file (s (fs-parse fs pathname) :direction :input :if-does-not-exist nil)
+              (and s t))
+          (file-error () nil))
+        answer)))
+
+(defun %writable-by-probe (fs pn)
+  "FS-WRITABLE-P where access(2) is not available (Windows): open PN for
+append, or, when missing, create and delete a temp file in its parent."
+  (or (handler-case
           (with-open-file (s pn :direction :output :if-exists :append :if-does-not-exist nil)
-            (and s t)))
-        (let ((parent (fs-parent fs pn)))
-          (and (fs-directory-p fs parent)
-               (ignore-errors
-                 (let ((tmp (merge-pathnames (format nil ".cl-stack-pathlib-~36R" (%temp-random (expt 36 8))) parent)))
+            (and s t))
+        (file-error () nil))
+      (let ((parent (fs-parent fs pn)))
+        (and (fs-directory-p fs parent)
+             (handler-case
+                 (let ((tmp (merge-pathnames (format nil ".cl-stack-pathlib-~36R"
+                                                     (%temp-random (expt 36 8)))
+                                             parent)))
                    (unwind-protect
                         (progn (with-open-file (s tmp :direction :output :if-exists :error
-                                                  :if-does-not-exist :create))
-                               t)
-                     (ignore-errors (delete-file tmp))))))))))
+                                                      :if-does-not-exist :create))
+                          t)
+                     (when (probe-file tmp) (delete-file tmp))))
+               (file-error () nil))))))
+
+(defmethod fs-writable-p ((fs local-filesystem) pathname)
+  "True when PATHNAME may be written, or, when it is missing, created in its
+parent directory (write and search permission there). Writes nothing."
+  (let* ((pn (fs-parse fs pathname))
+         (answer (if (or (fs-exists-p fs pn) (fs-symlink-p fs pn))
+                     (%access-p (%native pn) 2)
+                     (let ((parent (fs-parent fs pn)))
+                       (and (fs-directory-p fs parent)
+                            (%access-p (%native parent) 3))))))
+    (if (eq answer :unknown)
+        (%writable-by-probe fs pn)
+        answer)))
 
 (defmethod fs-executable-p ((fs local-filesystem) pathname)
-  #+sbcl
-  (handler-case
-      (let ((mode (sb-posix:stat-mode (sb-posix:stat (%native (fs-parse fs pathname))))))
-        (plusp (logand mode sb-posix:s-ixusr)))
-    (error () nil))
-  #+ecl
-  (%ecl-access-x-p (%native (fs-parse fs pathname)))
-  #+(and ccl unix)
-  (%ccl-access-p (%native (fs-parse fs pathname)) 1)
-  #+abcl
-  (and (ignore-errors (%abcl-executable-p (%native (fs-parse fs pathname)))) t)
-  #-(or sbcl ecl (and ccl unix) abcl) nil)
+  (let ((answer (%access-p (%native (fs-parse fs pathname)) 1)))
+    (if (eq answer :unknown)
+        #+sbcl                          ; Windows: the owner execute bit of stat
+        (handler-case
+            (let ((mode (sb-posix:stat-mode (sb-posix:stat (%native (fs-parse fs pathname))))))
+              (plusp (logand mode sb-posix:s-ixusr)))
+          (sb-posix:syscall-error () nil))
+        #-sbcl nil
+        answer)))
 
 (defmethod fs-file-size ((fs local-filesystem) pathname)
   "Bytes in the file PATHNAME (a final link is followed). A directory is 0

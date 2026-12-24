@@ -177,6 +177,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.23.4:** `readable-p`, `writable-p` and `executable-p` on the local filesystem ask access(2) (java.nio `Files` on ABCL) on every Lisp (#127). Nothing is opened or written: a FIFO answers at once, `writable-p` on a directory checks that directory, and a missing path is writable when its parent allows creating it. `executable-p` follows the caller's permissions, not the owner bit. Windows SBCL keeps the open/probe fallback.
+
 **0.23.3:** the Gray-stream names are imported once in the package, per Lisp; the in-memory stream classes and methods use plain names (#123). No behaviour change.
 
 **0.23.2:** the `invoke-*`, `auto-*` and `with-auto-*` restart helpers come from one internal definer, so each has a docstring and the same decline rule (#120). Names unchanged.
