@@ -556,12 +556,14 @@ on the local filesystem (mkstemp)."
   "Bind VAR to a new temp file; unlink it on unwind."
   `(let ((,var (make-temp-file ,@keys)))
      (unwind-protect (progn ,@body)
+       ;; Cleanup only: a failed unlink must not replace BODY's own error.
        (ignore-errors (unlink ,var :missing-ok t)))))
 
 (defmacro with-temp-directory ((var &rest keys) &body body)
   "Bind VAR to a new temp directory; rmtree it on unwind."
   `(let ((,var (make-temp-directory ,@keys)))
      (unwind-protect (progn ,@body)
+       ;; Cleanup only: a failed rmtree must not replace BODY's own error.
        (ignore-errors (rmtree ,var :missing-ok t)))))
 
 (defun read-bytes (designator)

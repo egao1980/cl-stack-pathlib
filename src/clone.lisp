@@ -559,7 +559,7 @@ with M: the tree hook first, else the walk. → the CLONE-REPORT."
       (handler-case (sb-posix:utimes (%native pn) unix unix) ; atime = mtime
         (sb-posix:syscall-error (e)
           (error 'path-error :filesystem fs :path pn
-                             :message (format nil "utimes(2) failed: ~A" e))))
+                             :message "utimes(2) failed" :cause e)))
       t)
     #-(and sbcl unix)
     nil))

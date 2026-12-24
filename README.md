@@ -177,6 +177,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.21.0:** failures are no longer quiet (#117). Local `walk` signals `path-error` (with `:cause`) for a directory it cannot read; restart `continue` walks on with it as empty. `iterdir` signals the same. `same-p` compares file identity, so two hard links are the same; it falls back to paths only when one side does not exist. A ZIP archive that cannot be opened signals `path-error` (or `path-not-found`) with `:path` and `:cause`. `mkdir :exist-ok nil` on an existing directory offers `continue` (use it), no longer `overwrite`: `overwrite` always means "replace the target". The `auto-*` handlers decline by returning; a recovery restart outside `with-path-restarts` signals a `control-error`.
+
 **0.20.1** fixes output through dangling links with `:if-does-not-exist :error` (#113). Closed memory streams reject further writes (#114).
 
 **0.20.0:** `fs-open` / `open-path` support `:direction :output` with `:if-exists` `:append` / `:supersede` / `:error` and `:if-does-not-exist` `:create` / `:error`, for octets and UTF-8 characters, on local and memory filesystems (#45). A long-lived append stream no longer opens and closes the file per write; memory uses a Gray stream writing through `fs-write-bytes`, so subclasses can inject failures. Existing files with `:if-exists :error` signal `path-exists-error`; missing ones with `:if-does-not-exist :error` signal `path-not-found`. Other backends keep signalling `unsupported-operation`.

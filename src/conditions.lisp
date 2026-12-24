@@ -81,11 +81,18 @@ invoke RETRY after mutating the filesystem."
 (defmacro with-path-restarts (&body body)
   `(call-with-path-restarts (lambda () ,@body)))
 
-(defun %invoke-retry ()
-  (let ((r (find-restart 'retry)))
+(define-condition retry-unavailable (control-error) ()
+  (:documentation "A recovery restart ran outside WITH-PATH-RESTARTS: there is no RETRY to
+re-run the operation.")
+  (:report "RETRY restart not active; wrap the call in WITH-PATH-RESTARTS"))
+
+(defun %invoke-retry (condition)
+  "Invoke the RETRY visible for CONDITION (a RETRY that belongs to another
+signal is skipped)."
+  (let ((r (find-restart 'retry condition)))
     (if r
         (invoke-restart r)
-        (error "RETRY restart not active; wrap the call in WITH-PATH-RESTARTS"))))
+        (error 'retry-unavailable))))
 
 (defun %reject-into-self (fs source op)
   "Signal PATH-ERROR: OP (\"copy\" / \"rename\") of the directory SOURCE into
@@ -110,50 +117,50 @@ or link. Callers check before any change (#54)."
   "Signal MISSING-PARENT; CREATE-PARENTS makes parents then RETRY. When the
 parent is still no directory after that, PATH-ERROR instead of a retry, so
 WITH-AUTO-CREATE-PARENTS cannot loop."
-  (restart-case
-      (error 'missing-parent
-             :filesystem fs :path path
-             :message "parent directory does not exist")
-    (create-parents ()
-      :report (lambda (s)
-                (%report-path s "Create missing parent directories for ~A and retry" path))
-      (let ((parent (%ensure-parent-dirs fs path)))
-        (unless (or (null parent) (fs-directory-p fs parent))
-          (error 'path-error :filesystem fs :path path
-                             :message "parent directory could not be created")))
-      (%invoke-retry))))
+  (let ((condition (make-condition 'missing-parent
+                                   :filesystem fs :path path
+                                   :message "parent directory does not exist")))
+    (restart-case (error condition)
+      (create-parents ()
+        :report (lambda (s)
+                  (%report-path s "Create missing parent directories for ~A and retry" path))
+        (let ((parent (%ensure-parent-dirs fs path)))
+          (unless (or (null parent) (fs-directory-p fs parent))
+            (error 'path-error :filesystem fs :path path
+                               :message "parent directory could not be created")))
+        (%invoke-retry condition)))))
 
 (defun %restart-path-not-found (fs path &key message
-                                            (allow-create-file t)
-                                            (allow-create-directory t)
-                                            (allow-ignore nil))
+                                          (allow-create-file t)
+                                          (allow-create-directory t)
+                                          (allow-ignore nil))
   "Signal PATH-NOT-FOUND with CREATE-FILE / CREATE-DIRECTORY / IGNORE-MISSING / USE-VALUE."
-  (restart-case
-      (error 'path-not-found
-             :filesystem fs :path path
-             :message message)
-    (create-file ()
-      :report (lambda (s) (%report-path s "Create empty file ~A and retry" path))
-      :test (lambda (c) (declare (ignore c)) allow-create-file)
-      (%ensure-parent-dirs fs path)
-      (fs-touch fs path :exist-ok t)
-      (%invoke-retry))
-    (create-directory ()
-      :report (lambda (s) (%report-path s "Create directory ~A and retry" path))
-      :test (lambda (c) (declare (ignore c)) allow-create-directory)
-      (fs-mkdir fs path :parents t :exist-ok t)
-      (%invoke-retry))
-    (ignore-missing ()
-      :report (lambda (s) (%report-path s "Ignore missing path ~A" path))
-      :test (lambda (c) (declare (ignore c)) allow-ignore)
-      nil)
-    (use-value (value)
-      :report "Use a supplied value instead"
-      :interactive (lambda ()
-                     (format *query-io* "Value to use: ")
-                     (force-output *query-io*)
-                     (list (read *query-io*)))
-      value)))
+  (let ((condition (make-condition 'path-not-found
+                                   :filesystem fs :path path
+                                   :message message)))
+    (restart-case (error condition)
+      (create-file ()
+        :report (lambda (s) (%report-path s "Create empty file ~A and retry" path))
+        :test (lambda (c) (declare (ignore c)) allow-create-file)
+        (%ensure-parent-dirs fs path)
+        (fs-touch fs path :exist-ok t)
+        (%invoke-retry condition))
+      (create-directory ()
+        :report (lambda (s) (%report-path s "Create directory ~A and retry" path))
+        :test (lambda (c) (declare (ignore c)) allow-create-directory)
+        (fs-mkdir fs path :parents t :exist-ok t)
+        (%invoke-retry condition))
+      (ignore-missing ()
+        :report (lambda (s) (%report-path s "Ignore missing path ~A" path))
+        :test (lambda (c) (declare (ignore c)) allow-ignore)
+        nil)
+      (use-value (value)
+        :report "Use a supplied value instead"
+        :interactive (lambda ()
+                       (format *query-io* "Value to use: ")
+                       (force-output *query-io*)
+                       (list (read *query-io*)))
+        value))))
 ;;; --- handler sugar ---------------------------------------------------------
 
 (defun invoke-create-parents (&optional condition)
@@ -185,28 +192,21 @@ WITH-AUTO-CREATE-PARENTS cannot loop."
     (when r (invoke-restart r))))
 
 (defun auto-create-parents (condition)
-  "HANDLER-BIND function: invoke CREATE-PARENTS when available."
-  (if (find-restart 'create-parents condition)
-      (invoke-create-parents condition)
-      (error condition)))
+  "HANDLER-BIND function: invoke CREATE-PARENTS when available, else decline."
+  (invoke-create-parents condition))
 
 (defun auto-create-file (condition)
-  "HANDLER-BIND function: invoke CREATE-FILE when available."
-  (if (find-restart 'create-file condition)
-      (invoke-create-file condition)
-      (error condition)))
+  "HANDLER-BIND function: invoke CREATE-FILE when available, else decline."
+  (invoke-create-file condition))
 
 (defun auto-overwrite (condition)
-  "HANDLER-BIND function: invoke OVERWRITE when available."
-  (if (find-restart 'overwrite condition)
-      (invoke-overwrite condition)
-      (error condition)))
+  "HANDLER-BIND function: invoke OVERWRITE (replace the target) when
+available, else decline."
+  (invoke-overwrite condition))
 
 (defun auto-ignore-missing (condition)
-  "HANDLER-BIND function: invoke IGNORE-MISSING when available."
-  (if (find-restart 'ignore-missing condition)
-      (invoke-ignore-missing condition)
-      (error condition)))
+  "HANDLER-BIND function: invoke IGNORE-MISSING when available, else decline."
+  (invoke-ignore-missing condition))
 
 (defmacro with-auto-create-parents (&body body)
   "On MISSING-PARENT with CREATE-PARENTS, create parents + retry."

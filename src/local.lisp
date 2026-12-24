@@ -318,7 +318,8 @@ UIOP TRUENAMIZE alone is not enough — it succeeds for missing leaves."
                                     :allow-create-file t
                                     :allow-create-directory t
                                     :allow-ignore nil))
-          (t (or (ignore-errors (uiop:truenamize abs)) abs)))))
+          (t (or (handler-case (uiop:truenamize abs)
+                   (file-error () abs)) abs)))))
 
 (defmethod fs-normpath ((fs local-filesystem) pathname)
   "Collapse `.` / `..` in PATHNAME (NIO normalize / pathlib-ish)."
@@ -408,7 +409,8 @@ sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
   (handler-case
       (let ((stat (sb-posix:lstat (%link-namestring fs pathname))))
         (sb-posix:s-islnk (sb-posix:stat-mode stat)))
-    (error () nil))
+    ;; Missing, or no native namestring (a wild pathname): no link there.
+    ((or sb-posix:syscall-error file-error) () nil))
   #+(and ecl unix)
   (let ((mode (%ecl-stat-mode (%link-namestring fs pathname) nil)))
     (and (>= mode 0) (= (logand mode #o170000) #o120000)))
@@ -605,19 +607,33 @@ symlinks to directories included."
   #-(or ecl sbcl (and ccl unix) abcl)
   (uiop:subdirectories dir))
 
+(defun %local-children (fs dir)
+  "(values files subdirectories) of the directory DIR. An entry list the OS
+refuses (permission denied, I/O error) is a PATH-ERROR with the OS condition
+as CAUSE."
+  (handler-case (values (%local-files dir) (%local-subdirectories dir))
+    ((or file-error #+sbcl sb-posix:syscall-error) (e)
+      (error 'path-error :filesystem fs :path dir
+                         :message "cannot read directory" :cause e))))
+
 (defmethod fs-iterdir ((fs local-filesystem) pathname)
   (let ((dir (fs-parse fs pathname :directory t)))
     (unless (fs-directory-p fs dir)
       (error 'path-not-found :filesystem fs :path dir))
-    (append (%local-files dir) (%local-subdirectories dir))))
+    (multiple-value-bind (files dirs) (%local-children fs dir)
+      (append files dirs))))
 
 (defmethod fs-walk ((fs local-filesystem) pathname &key (top-down t) (follow-symlinks nil) ignore limit)
+  "A directory that cannot be read signals PATH-ERROR with the restart
+CONTINUE: walk on with it as empty."
   (let ((root (%ensure-directory-pathname (fs-absolute fs pathname))))
     (%walk-tree fs root
                 (lambda (dir)
                   (let ((dir (%ensure-directory-pathname dir)))
-                    (values (ignore-errors (%local-files dir))
-                            (ignore-errors (%local-subdirectories dir)))))
+                    (restart-case (%local-children fs dir)
+                      (continue ()
+                        :report (lambda (s) (format s "Skip the unreadable directory ~A" dir))
+                        (values nil nil)))))
                 :top-down top-down :follow-symlinks follow-symlinks
                 :ignored-p (%ignore-predicate fs root ignore)
                 :limit limit)))
@@ -664,8 +680,8 @@ could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
     (when (fs-directory-p fs dir)
       (unless exist-ok
         (restart-case (error 'path-exists-error :filesystem fs :path dir)
-          (overwrite ()
-            :report (lambda (s) (format s "Keep existing directory ~A" dir)))))
+          (continue ()
+            :report (lambda (s) (format s "Use the existing directory ~A" dir)))))
       (return-from fs-mkdir dir))
     ;; ENSURE-DIRECTORIES-EXIST rejects literal names like "s*b" on some Lisps.
     (when (and parents (not (wild-pathname-p dir)))
@@ -1119,12 +1135,18 @@ umask applied. NIL when anything, a link included, is already there."
                                      :message "mkdir(2) failed"))))))))
 
 (defmethod fs-same-p ((fs local-filesystem) a b)
-  (handler-case
-      (equal (uiop:truenamize (fs-absolute fs a))
-             (uiop:truenamize (fs-absolute fs b)))
-    (error ()
-      (equal (namestring (fs-absolute fs a))
-             (namestring (fs-absolute fs b))))))
+  "Same file: equal (device inode), so two hard links or a link and its
+target are the same. When either does not exist (or this Lisp has no file
+identity), equal absolute paths."
+  (flet ((identity-of (p)
+           (handler-case (fs-file-identity fs p)
+             ((or path-not-found unsupported-operation) () nil))))
+    (let ((ia (identity-of a))
+          (ib (identity-of b)))
+      (if (and ia ib)
+          (equal ia ib)
+          (equal (namestring (fs-absolute fs a))
+                 (namestring (fs-absolute fs b)))))))
 
 (defmethod fs-as-uri ((fs local-filesystem) pathname)
   (format nil "file://~A" (uiop:unix-namestring (fs-absolute fs pathname))))
@@ -1174,7 +1196,7 @@ implementation has no binding (the caller asks the portable way)."
                                   :loop
                                   :missing))))
               ;; No native namestring (a wild pathname): nothing there.
-              (error () (return-from %local-raw-stat (values nil :missing))))))
+              (file-error () (return-from %local-raw-stat (values nil :missing))))))
     (values (sb-posix:stat-mode st)
             (sb-posix:stat-size st)
             ;; Unix epoch → universal time.
@@ -1195,7 +1217,7 @@ implementation has no binding (the caller asks the portable way)."
   (multiple-value-bind (attributes size mtime)
       (handler-case (%win32-attribute-data (%native pathname))
         ;; No native namestring (a wild pathname): nothing there.
-        (error () nil))
+        (file-error () nil))
     (cond ((null attributes) (values nil :missing))
           ;; A reparse point (symlink, junction): its own entry when not
           ;; following; else NIL NIL, and the portable way resolves it.
@@ -1298,7 +1320,7 @@ the JVM has no unix attribute view (Windows)."
 (defmethod fs-file-identity ((fs local-filesystem) pathname &key (follow-symlinks t))
   (let* ((pn (fs-absolute fs pathname))
          (namestring (handler-case (%native pn)
-                       (error () (%local-not-found fs pn)))))
+                       (file-error () (%local-not-found fs pn)))))
     (multiple-value-bind (identity reason) (%local-file-identity namestring follow-symlinks)
       (cond (identity identity)
             ((eq reason :loop)
