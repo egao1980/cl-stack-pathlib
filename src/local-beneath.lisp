@@ -93,15 +93,8 @@
          (error 'path-error :filesystem fs :path path
                             :message (format nil "~A failed: ~A" what (sb-int:strerror errno))))))
 
-(defun %beneath-kind-of-mode (mode)
-  (let ((fmt (logand mode sb-posix:s-ifmt)))
-    (cond ((= fmt sb-posix:s-ifreg) :file)
-          ((= fmt sb-posix:s-ifdir) :directory)
-          ((= fmt sb-posix:s-iflnk) :symlink)
-          (t :other))))
-
 (defun %beneath-stat-of (fs pathname stat)
-  (let ((kind (%beneath-kind-of-mode (sb-posix:stat-mode stat))))
+  (let ((kind (%mode-kind (sb-posix:stat-mode stat))))
     (make-instance 'file-stat
                    :path pathname :kind kind
                    :size (if (eq kind :file) (sb-posix:stat-size stat) 0)
@@ -271,7 +264,7 @@ return NIL when NAME does not exist."
           ((minusp fd) (%beneath-fail fs resolved "open" (- fd)))
           (t
            (let ((stat (sb-posix:fstat fd)))
-             (case (%beneath-kind-of-mode (sb-posix:stat-mode stat))
+             (case (%mode-kind (sb-posix:stat-mode stat))
                (:file
                 (sb-posix:fcntl fd sb-posix:f-setfl
                                 (logandc2 (sb-posix:fcntl fd sb-posix:f-getfl)
@@ -337,7 +330,7 @@ return NIL when NAME does not exist."
     (0 (let ((dir (%beneath-fd-path dirfd)))     ; DT_UNKNOWN: lstat by name
          (if dir
              (handler-case
-                 (%beneath-kind-of-mode (sb-posix:stat-mode
+                 (%mode-kind (sb-posix:stat-mode
                                          (sb-posix:lstat (format nil "~A/~A" dir name))))
                (sb-posix:syscall-error () :other))
              :other)))
@@ -380,7 +373,7 @@ return NIL when NAME does not exist."
 (defun %beneath-regular-mode (fs resolved stat)
   "Permission bits of STAT, a regular file; a link retries, anything else
 signals a PATH-ERROR."
-  (case (%beneath-kind-of-mode (sb-posix:stat-mode stat))
+  (case (%mode-kind (sb-posix:stat-mode stat))
     (:file (logand (sb-posix:stat-mode stat) #o7777))
     (:symlink (throw '%beneath-retry :retry))
     (:directory

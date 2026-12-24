@@ -151,6 +151,24 @@ LIMIT the whole tree is walked depth-first in TOP-DOWN / bottom-up order."
           (walk* root (when follow-symlinks (list (%real-key fs root))))
           (nreverse out)))))
 
+(defconstant +s-ifmt+ #o170000 "st_mode file-type mask.")
+
+(defconstant +s-ifdir+ #o040000 "st_mode type: directory.")
+
+(defconstant +s-ifreg+ #o100000 "st_mode type: regular file.")
+
+(defconstant +s-iflnk+ #o120000 "st_mode type: symbolic link.")
+
+(defun %mode-kind (mode)
+  "The kind of an st_mode value (file-type bits, permission bits ignored):
+:FILE, :DIRECTORY, :SYMLINK or :OTHER; NIL for NIL or a negative (failed) mode."
+  (when (and mode (>= mode 0))
+    (let ((type (logand mode +s-ifmt+)))
+      (cond ((= type +s-ifreg+) :file)
+            ((= type +s-ifdir+) :directory)
+            ((= type +s-iflnk+) :symlink)
+            (t :other)))))
+
 (defun %child-names (fs dir)
   (remove-duplicates (mapcar #'%entry-name (fs-iterdir fs dir)) :test #'string=))
 
