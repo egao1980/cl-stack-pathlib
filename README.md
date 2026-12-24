@@ -192,13 +192,39 @@ Advisory whole-file locks, as Python's `fcntl.flock` or Java's `FileChannel.lock
 
 | Backend | Locks | Mapping |
 |---------|-------|---------|
-| Local, SBCL / CCL / ECL on POSIX | `flock(2)` on the lock's fd | `mmap(2)` `MAP_SHARED`, `msync(MS_SYNC)` |
-| Local, SBCL on Windows | `LockFileEx` on a `CreateFileW` handle | `CreateFileMappingW` + `MapViewOfFile`, `FlushViewOfFile` + `FlushFileBuffers` |
-| Local, ABCL | `FileChannel#tryLock` (fcntl locks); locks of one image are kept apart in an in-image table, since the JVM allows one `FileLock` per file | `mmap(2)` through CFFI |
-| Memory | in-image lock table | `unsupported-operation` |
-| Zip, any backend without a method | `unsupported-operation` | `unsupported-operation` |
+| Local, SBCL / CCL / ECL on POSIX | `:flock`: `flock(2)` on the lock's fd. `:record`: `fcntl(F_SETLK)` | `mmap(2)` `MAP_SHARED`, `msync(MS_SYNC)` |
+| Local, SBCL on Windows | `LockFileEx` on a `CreateFileW` handle (both families) | `CreateFileMappingW` + `MapViewOfFile`, `FlushViewOfFile` + `FlushFileBuffers` |
+| Local, ABCL | `:flock`: `open(2)` + `flock(2)` through CFFI. `:record`: `FileChannel#tryLock` | `mmap(2)` through CFFI |
+| Memory | in-image lock table, one for both families | `unsupported-operation` |
+| Zip, any backend without a method | `unsupported-operation` (`file-lock-family-unavailable`) | `unsupported-operation` |
 
-Backends implement `fs-lock-file` / `fs-unlock-file` and `fs-map-file` / `fs-sync-mapped-file`.
+Backends implement `fs-lock-file` / `fs-unlock-file` / `fs-lock-families` and `fs-map-file` / `fs-sync-mapped-file`.
+
+### Lock families (0.26.0)
+
+POSIX has two kinds of advisory lock, and whether they see each other depends on the OS. `lock-file` and `with-file-lock` take `:family` (#142):
+
+```lisp
+(lock-file "app.lock")                      ; :flock, the default, on every Lisp
+(lock-file "db.lock" :family :record)       ; what lockf, the JVM and most databases take
+(file-lock-family lock)                     ; => :FLOCK or :RECORD
+(file-lock-families)                        ; => (:FLOCK :RECORD) on local and memory, NIL on zip
+```
+
+- `:flock` is the full level: `flock(2)` semantics (one lock per open file). `:record` is the weaker level: POSIX record locks (`fcntl(F_SETLK)`, whole file), which belong to the process. Anything else is a `type-error`.
+- Both families on SBCL, CCL, ECL and ABCL; ABCL's `:flock` needs CFFI to reach libc (as `map-file` does), else `file-lock-families` answers `(:record)`.
+- A family the filesystem cannot take signals `file-lock-family-unavailable` (an `unsupported-operation`; readers `file-lock-family-unavailable-family`, `file-lock-family-unavailable-available`) before any lock is tried. Restart `use-value` (a family) locks with that one instead.
+- Record locks drop when the process closes *any* fd of the file. So the image keeps one fd per file while it holds `:record` locks on it, an in-image table keeps its own record locks apart, and the OS lock goes with the image's last record lock on the file. A `:flock` lock on that file releases its flock at once but closes its fd only then.
+- Not covered: your own `open` / `close` of a record-locked file (`read-bytes`, `map-file`, …) still drops the record lock, as POSIX says. Two names of one file (hard links, symlinks) count as two files in the table.
+
+| OS | `:flock` against `:record` |
+|----|----------------------------|
+| Linux (local filesystems) | independent: neither excludes the other |
+| macOS | exclude each other, across processes and within one process |
+| Windows | exclude each other (both are `LockFileEx`) |
+| other | not stated |
+
+Memory: both families share one table, so they exclude each other. `fs-lock-file` takes a fifth argument, FAMILY.
 
 ## Probes follow the final link (0.6.1)
 

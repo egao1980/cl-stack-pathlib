@@ -73,6 +73,21 @@ which waits again for the same TIMEOUT.")
                      (path-error-path c)
                      (file-lock-timeout-timeout c)))))
 
+(define-condition file-lock-family-unavailable (unsupported-operation)
+  ((family :initarg :family :reader file-lock-family-unavailable-family :initform nil
+           :documentation "The lock family asked for: :FLOCK or :RECORD.")
+   (available :initarg :available :reader file-lock-family-unavailable-available
+              :initform nil
+              :documentation "The families the filesystem can take (FS-LOCK-FAMILIES)."))
+  (:documentation "LOCK-FILE was asked for a lock family the filesystem cannot take
+(#142). LOCK-FILE establishes USE-VALUE (one argument, a family): lock with that
+family instead, checked again.")
+  (:report (lambda (c s)
+             (format s "no ~(~S~) lock on ~S: the filesystem takes ~:[none~;~:*~{~(~S~)~^, ~}~]"
+                     (file-lock-family-unavailable-family c)
+                     (path-error-path c)
+                     (file-lock-family-unavailable-available c)))))
+
 (defun %unsupported (fs op path)
   (error 'unsupported-operation
          :filesystem fs :path path :operation op
