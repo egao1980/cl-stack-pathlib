@@ -120,11 +120,8 @@
                                               :ignore-error-status t))))))
 
 (deftest file-lock-across-processes
-  (if (or (not (python3-available-p))
-          ;; #142: ABCL takes FileChannel (fcntl) locks, which Linux keeps apart
-          ;; from flock(2). Drop this once ABCL has the flock family.
-          #+abcl (uiop:featurep :linux))
-      (skip "needs POSIX and python3 on PATH (ABCL on Linux: #142)")
+  (if (not (python3-available-p))
+      (skip "needs POSIX and python3 on PATH")
       (with-backend (work :local)
         (let* ((f (join work "proc.lock"))
                (child (uiop:launch-program
