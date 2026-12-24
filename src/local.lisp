@@ -459,6 +459,14 @@ parent directory (write and search permission there). Writes nothing."
         (%writable-by-probe fs pn)
         answer)))
 
+(defun %windows-program-name-p (namestring)
+  "Does NAMESTRING end in an extension the Windows C runtime's stat marks
+executable (.exe .com .cmd .bat, any case)?"
+  (let ((dot (position #\. namestring :from-end t)))
+    (and dot
+         (member (subseq namestring (1+ dot)) '("exe" "com" "cmd" "bat") :test #'string-equal)
+         t)))
+
 (defmethod fs-executable-p ((fs local-filesystem) pathname)
   (let ((answer (%access-p (%native (fs-parse fs pathname)) 1)))
     (if (eq answer :unknown)
@@ -467,7 +475,11 @@ parent directory (write and search permission there). Writes nothing."
             (let ((mode (sb-posix:stat-mode (sb-posix:stat (%native (fs-parse fs pathname))))))
               (plusp (logand mode sb-posix:s-ixusr)))
           (sb-posix:syscall-error () nil))
-        #-sbcl nil
+        ;; #139: a Lisp with no call of its own (Miser, CCL on Windows).
+        ;; Windows has no execute bit; answer as its C runtime's stat does.
+        #-sbcl (and (uiop:os-windows-p)
+                    (%windows-program-name-p (%native (fs-parse fs pathname)))
+                    (fs-file-p fs pathname))
         answer)))
 
 (defun %default-pathext ()
