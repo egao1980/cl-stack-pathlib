@@ -591,7 +591,5 @@ DESTINATION, on the same filesystem). → (values mechanism reason)."
                                                             :directory t)))
         (fs-clone-supported-p (path-filesystem p) (path-pathname p)))))
 
-(defun set-mtime (designator universal-time)
-  "FS-SET-MTIME on DESIGNATOR. → T when set, NIL where the backend cannot."
-  (let ((p (ensure-path designator)))
-    (fs-set-mtime (path-filesystem p) (path-pathname p) universal-time)))
+(define-path-operation set-mtime fs-set-mtime (universal-time)
+  :documentation "FS-SET-MTIME on DESIGNATOR. → T when set, NIL where the backend cannot.")
