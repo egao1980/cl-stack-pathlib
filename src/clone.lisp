@@ -259,23 +259,6 @@ mechanisms available between them; :COPY is always last."
       (%local-truename-lenient (fs-absolute fs dir))
       (fs-resolve fs dir :strict nil)))
 
-(defun %delete-tree (fs dir &key keep-root)
-  "Delete the tree under the directory DIR (and DIR unless KEEP-ROOT).
-Symlinks are removed, never followed."
-  (labels ((clear (d)
-             (dolist (name (%child-names fs d))
-               (let ((pn (fs-join fs d name)))
-                 (cond ((fs-symlink-p fs pn) (fs-unlink fs pn))
-                       ((fs-directory-p fs pn)
-                        (let ((sub (%ensure-directory-pathname pn)))
-                          (clear sub)
-                          (fs-rmdir fs sub)))
-                       (t (fs-unlink fs pn :missing-ok t)))))))
-    (when (fs-directory-p fs dir)
-      (clear dir)
-      (unless keep-root
-        (fs-rmdir fs dir)))))
-
 (defun %file-form (fs dir)
   "The directory pathname DIR in file form (lstat sees a link itself)."
   (fs-join fs (fs-parent fs dir) (%entry-name dir)))

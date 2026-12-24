@@ -472,9 +472,6 @@ backends without modes.")
   kind                    ; :FILE, :SYMLINK or :DIRECTORY
   pathname)               ; file-form pathname (directory form for :DIRECTORY)
 
-(defun %child-names (fs dir)
-  (remove-duplicates (mapcar #'%entry-name (fs-iterdir fs dir)) :test #'string=))
-
 (defun %scan-tree (fs root matcher &key focus)
   "%NODEs under the directory ROOT, sorted by path (STRING<). Ignored entries
 and everything below ignored directories are left out; symlinks are nodes and
@@ -485,29 +482,24 @@ usual), :ANCESTOR (a directory listed on the way down; it is no node itself,
 and a symlink, file or ignored directory there stops the descent) or NIL
 (skipped, never stat'ed). Without FOCUS the whole tree is scanned."
   (let ((out '()))
-    (labels ((ignored-p (rel directory)
-               (and matcher (ignore-path-p matcher rel :directory directory)))
-             (visit (dir prefix all)
-               (dolist (name (%child-names fs dir))
-                 (let* ((rel (concatenate 'string prefix name))
-                        (how (if all :subtree (funcall focus rel))))
-                   (when how
-                     (let ((whole (eq how :subtree))
-                           ;; Rebuilt in file form: lstat("link/") would follow the link.
-                           (pn (fs-join fs dir name)))
-                       (cond ((fs-symlink-p fs pn)
-                              (when (and whole (not (ignored-p rel nil)))
-                                (push (%make-node rel :symlink pn) out)))
-                             ((fs-directory-p fs pn)
-                              (unless (ignored-p rel t)
-                                (let ((d (%ensure-directory-pathname pn)))
-                                  (when whole
-                                    (push (%make-node rel :directory d) out))
-                                  (visit d (concatenate 'string rel "/") whole))))
-                             ((fs-file-p fs pn)
-                              (when (and whole (not (ignored-p rel nil)))
-                                (push (%make-node rel :file pn) out))))))))))
-      (visit root "" (null focus)))
+    (flet ((ignored-p (rel directory)
+             (and matcher (ignore-path-p matcher rel :directory directory))))
+      (%map-tree fs root
+                 (lambda (pn kind rel how)
+                   (let ((whole (eq how :subtree)))
+                     (case kind
+                       (:directory
+                        (unless (ignored-p rel t)
+                          (when whole (push (%make-node rel :directory pn) out))
+                          t))
+                       ((:file :symlink)
+                        (when (and whole (not (ignored-p rel nil)))
+                          (push (%make-node rel kind pn) out))
+                        nil))))
+                 :select (and focus
+                              (lambda (rel how)
+                                (if (eq how :subtree) :subtree (funcall focus rel))))
+                 :tag (if focus :ancestor :subtree)))
     (sort out #'string< :key #'%node-path)))
 
 (defun %owner-executable-p (fs pathname)

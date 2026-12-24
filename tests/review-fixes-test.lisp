@@ -90,6 +90,48 @@
           (ng (symlink-p (join work "dl2")))
           (ok (signals (rmtree (join work "none")) 'path-not-found))))))
 
+(deftest-parametrize copytree-copies-links-as-links
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; #122: a link to a directory is copied as a link and a link cycle ends.
+  (if (not (%local-links-p kind))
+      (skip "local symlinks need unix")
+      (with-backend (work kind)
+        (let ((src (subdir work "src"))
+              (dst (join work "dst")))
+          (make-tree work '(("src/d/f.txt" "f") ("outside/o.txt" "o")))
+          (create-symlink (join src "to-d") "d")
+          (create-symlink (join src "to-out") (as-posix (subdir work "outside")))
+          (create-symlink (join src "d/c1") "c2")
+          (create-symlink (join src "d/c2") "c1")
+          (copytree src dst)
+          (ok (string= "f" (read-text (join dst "d/f.txt"))))
+          (ok (symlink-p (join dst "to-d")) "link to a directory stays a link")
+          (ok (symlink-p (join dst "to-out")))
+          (ok (equal "c2" (as-posix (read-symlink (join dst "d/c1")))))
+          (ok (symlink-p (join dst "d/c2")))
+          (ok (= 1 (length (iterdir (join work "outside")))) "nothing written through the link")
+          ;; EXIST-OK with REPLACE NIL merges and refuses an existing file.
+          (ok (signals (copytree src dst :exist-ok t :replace nil) 'path-exists-error))
+          (rmtree dst)
+          (ng (exists-p dst))
+          (ok (string= "o" (read-text (join work "outside/o.txt"))) "outside untouched")))))
+
+(deftest copytree-memory-to-local
+  ;; #122: across filesystems the tree is copied through bytes.
+  (with-backend (work :local)
+    (let* ((mem (make-memory-filesystem))
+           (src (ensure-path "/tree/" :filesystem mem))
+           (dst (join work "copy")))
+      (with-filesystem (mem)
+        (make-tree src '(("a.txt" "a") ("sub/b.txt" "b") "empty/")))
+      (copytree src dst)
+      (ok (string= "a" (read-text (join dst "a.txt"))))
+      (ok (string= "b" (read-text (join dst "sub/b.txt"))))
+      (ok (directory-p (join dst "empty")))
+      (ok (signals (copytree src dst) 'path-exists-error))
+      (copytree src dst :exist-ok t)
+      (ok (string= "b" (read-text (join dst "sub/b.txt")))))))
+
 ;;; #88: names and link targets with *, ? and [ reach the OS as written.
 
 (deftest-parametrize wildcard-characters-in-names

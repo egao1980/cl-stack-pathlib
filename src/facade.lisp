@@ -388,40 +388,74 @@ descended."
   "Remove a file or a directory tree (shutil.rmtree / rm -rf). A link,
 dangling or not, is removed itself, never followed (#87)."
   (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (cond
-        ((symlink-p p)
-         (unlink p :missing-ok t))
-        ((not (exists-p p))
+    (let* ((p (ensure-path designator))
+           (fs (path-filesystem p))
+           (pn (path-pathname p)))
+      (case (%entry-kind fs pn)
+        ((nil)
          (unless missing-ok
-           (error 'path-not-found :path p :filesystem (path-filesystem p)
+           (error 'path-not-found :path p :filesystem fs
                                   :message "rmtree target does not exist")))
-        ((directory-p p)
-         (dolist (child (iterdir p))
-           (rmtree child :missing-ok t))
-         (rmdir p))
-        (t
-         (unlink p :missing-ok t)))))
+        (:directory (%delete-tree fs (%ensure-directory-pathname pn)))
+        (t (fs-unlink fs pn :missing-ok t)))))
   (ensure-path designator))
 
+(defun %copy-tree-across (sfs from dfs to replace)
+  "Copy the tree under the directory FROM on SFS into the directory TO on DFS
+(made when missing) through FS-READ-BYTES / FS-WRITE-BYTES. Links are copied
+as links; other kinds (fifos, sockets) are skipped. REPLACE NIL: an existing
+file or link at a destination signals PATH-EXISTS-ERROR."
+  (fs-mkdir dfs to :parents t :exist-ok t)
+  (%map-tree sfs from
+             (lambda (pn kind rel tag)
+               (declare (ignore tag))
+               (let* ((dst (fs-join dfs to rel))
+                      (present (%entry-kind dfs dst)))
+                 (flet ((clear ()
+                          (when (and present (not (eq present :directory)))
+                            (unless replace
+                              (error 'path-exists-error :filesystem dfs :path dst))
+                            (fs-unlink dfs dst))))
+                   (case kind
+                     (:directory
+                      (unless (eq present :directory)
+                        (clear)
+                        (fs-mkdir dfs (%ensure-directory-pathname dst) :exist-ok t))
+                      t)
+                     (:symlink
+                      (clear)
+                      (fs-create-symlink dfs dst (%pathname-as-posix (fs-read-symlink sfs pn)))
+                      nil)
+                     (:file
+                      (clear)
+                      (fs-write-bytes dfs dst (fs-read-bytes sfs pn))
+                      nil)))))))
+
 (defun copytree (source target &key (exist-ok nil) (replace t))
-  "Copy a directory tree (shutil.copytree). EXIST-OK keeps a pre-existing TARGET."
+  "Copy a directory tree (shutil.copytree). EXIST-OK keeps a pre-existing
+TARGET directory and merges into it; REPLACE NIL then refuses to overwrite a
+file there (PATH-EXISTS-ERROR). Symlinks inside the tree are copied as links,
+never followed, as FS-COPY does. On one filesystem this is FS-COPY of the
+directory; across filesystems (a zip unpacked to disk, memory to local) the
+entries are copied through FS-READ-BYTES / FS-WRITE-BYTES."
   (with-path-restarts
-    (let ((src (ensure-path source))
-          (dst (ensure-path target)))
+    (let* ((src (ensure-path source))
+           (dst (ensure-path target))
+           (sfs (path-filesystem src))
+           (dfs (path-filesystem dst)))
       (unless (directory-p src)
-        (error 'path-error :path src :filesystem (path-filesystem src)
-               :message "copytree source is not a directory"))
-      (when (exists-p dst)
-        (unless (and exist-ok (directory-p dst))
-          (error 'path-exists-error :path dst :filesystem (path-filesystem dst)
-                 :message "copytree target exists")))
-      (mkdir dst :parents t :exist-ok t)
-      (dolist (child (iterdir src))
-        (let ((kid (join dst (name child))))
-          (if (directory-p child)
-              (copytree child kid :exist-ok t :replace replace)
-              (copy-path child kid :replace replace))))
+        (error 'path-error :path src :filesystem sfs
+                           :message "copytree source is not a directory"))
+      (let ((existing (exists-p dst)))
+        (when existing
+          (unless (and exist-ok (directory-p dst))
+            (error 'path-exists-error :path dst :filesystem dfs
+                                      :message "copytree target exists")))
+        (if (and (eq sfs dfs) (or replace (not existing)))
+            (fs-copy sfs (path-pathname src) (path-pathname dst) :replace t)
+            (%copy-tree-across sfs (%ensure-directory-pathname (path-pathname src))
+                               dfs (%ensure-directory-pathname (path-pathname dst))
+                               replace)))
       dst)))
 
 (defun %which-names (name pathext)

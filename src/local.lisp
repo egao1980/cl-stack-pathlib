@@ -953,22 +953,17 @@ with, leaves TO.bak behind."
   "Something (a dangling link too) is at PATHNAME."
   (or (fs-symlink-p fs pathname) (fs-exists-p fs pathname)))
 
-(defun %local-child-names (fs dir)
-  (remove-duplicates (mapcar #'%entry-name (fs-iterdir fs dir)) :test #'string=))
-
 (defun %local-tree-copy-conflict (fs from to)
   "First pathname under the real directory TO where a file or link of the
 tree FROM would replace a real directory, or NIL."
-  (dolist (name (%local-child-names fs from))
-    (let ((src (fs-join fs from name))
-          (dst (fs-join fs to name)))
-      (when (%local-real-dir-p fs dst)
-        (if (%local-real-dir-p fs src)
-            (let ((below (%local-tree-copy-conflict
-                          fs (%ensure-directory-pathname src)
-                          (%ensure-directory-pathname dst))))
-              (when below (return below)))
-            (return dst))))))
+  (%map-tree fs from
+             (lambda (src kind rel tag)
+               (declare (ignore src tag))
+               (let ((dst (fs-join fs (%ensure-directory-pathname to) rel)))
+                 (when (%local-real-dir-p fs dst)
+                   (if (eq kind :directory)
+                       t                ; both real directories: look below
+                       (return-from %local-tree-copy-conflict dst)))))))
 
 (defun %local-copy-tree (fs from to)
   (let ((dir (%ensure-directory-pathname to)))
@@ -976,17 +971,24 @@ tree FROM would replace a real directory, or NIL."
       (when (%local-present-p fs to)
         (fs-unlink fs (fs-join fs (fs-parent fs dir) (%entry-name dir))))
       (fs-mkdir fs dir :parents nil :exist-ok t))
-    (dolist (name (%local-child-names fs from))
-      (let ((src (fs-join fs from name))
-            (dst (fs-join fs dir name)))
-        (cond ((fs-symlink-p fs src)
-               (when (%local-present-p fs dst) (fs-unlink fs dst))
-               (fs-create-symlink fs dst (%pathname-as-posix (fs-read-symlink fs src))))
-              ((fs-directory-p fs src)
-               (%local-copy-tree fs (%ensure-directory-pathname src) dst))
-              (t
-               (when (fs-symlink-p fs dst) (fs-unlink fs dst))
-               (%local-copy-file src dst)))))))
+    (%map-tree fs from
+               (lambda (src kind rel tag)
+                 (declare (ignore tag))
+                 (let ((dst (fs-join fs dir rel)))
+                   (case kind
+                     (:symlink
+                      (when (%local-present-p fs dst) (fs-unlink fs dst))
+                      (fs-create-symlink fs dst (%pathname-as-posix (fs-read-symlink fs src)))
+                      nil)
+                     (:directory
+                      (unless (%local-real-dir-p fs dst)
+                        (when (%local-present-p fs dst) (fs-unlink fs dst))
+                        (fs-mkdir fs (%ensure-directory-pathname dst) :parents nil :exist-ok t))
+                      t)
+                     (:file
+                      (when (fs-symlink-p fs dst) (fs-unlink fs dst))
+                      (%local-copy-file src dst)
+                      nil)))))))
 (defmethod fs-create-symlink ((fs local-filesystem) link target)
   ;; TARGET is stored as written: its POSIX string, never NAMESTRING, which
   ;; escapes * ? [ (#88).
