@@ -56,6 +56,7 @@
 (defsystem "cl-stack-pathlib/tests"
   :depends-on ("cl-stack-pathlib" "cl-stack-pathlib/journal-suite"
                "cl-stack-pathlib/clone-suite" "rove" "rove-fixtures"
+               "buffer-protocol"
                (:version "concurrency-protocol" "0.1.0"))
   :pathname "tests"
   :serial t
@@ -113,7 +114,8 @@
                (:file "command-line-test")
                (:file "handler-test")
                (:file "access-test")
-               (:file "backend-protocol-test"))
+               (:file "backend-protocol-test")
+               (:file "lock-mmap-test"))
   :perform (test-op (o c)
                     (unless (symbol-call :rove :run c)
                       (error "tests failed for ~A" (component-name c)))))
