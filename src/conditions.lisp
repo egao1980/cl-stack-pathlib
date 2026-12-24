@@ -59,6 +59,20 @@ content, write nothing).")
                      (content-hash-mismatch-expected c)
                      (content-hash-mismatch-actual c)))))
 
+(define-condition file-lock-timeout (path-error)
+  ((mode :initarg :mode :reader file-lock-timeout-mode :initform nil
+         :documentation "The lock mode asked for: :SHARED or :EXCLUSIVE.")
+   (timeout :initarg :timeout :reader file-lock-timeout-timeout :initform nil
+            :documentation "The TIMEOUT the caller passed, in seconds."))
+  (:documentation "LOCK-FILE gave up: another lock on PATH (in this image or
+another process) kept it out for TIMEOUT seconds. LOCK-FILE establishes RETRY,
+which waits again for the same TIMEOUT.")
+  (:report (lambda (c s)
+             (format s "no ~(~A~) lock on ~S within ~A s"
+                     (file-lock-timeout-mode c)
+                     (path-error-path c)
+                     (file-lock-timeout-timeout c)))))
+
 (defun %unsupported (fs op path)
   (error 'unsupported-operation
          :filesystem fs :path path :operation op

@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.24.1"
+  :version "0.25.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -10,7 +10,11 @@
                ;; SHA-256 (built in, no backend needed) and hex
                (:version "crypto-protocol" "0.6.0")
                ;; per-path locks for compare-and-swap writes
-               (:version "atomic-protocol" "0.1.2"))
+               (:version "atomic-protocol" "0.1.2")
+               ;; MAP-FILE returns a :FOREIGN buffer
+               (:version "buffer-protocol" "0.4.0")
+               ;; ABCL has no FFI of its own: mmap through CFFI (JNA)
+               (:feature :abcl "cffi"))
 
   :serial t
   :pathname "src"
@@ -28,6 +32,9 @@
                (:file "memory")
                (:file "facade")
                (:file "zip")
+               (:file "os-file")
+               (:file "lock")
+               (:file "mmap")
                (:file "extensions")
                (:file "beneath")
                (:file "local-beneath")
