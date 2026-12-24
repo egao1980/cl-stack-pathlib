@@ -388,48 +388,75 @@ descended."
   "Remove a file or a directory tree (shutil.rmtree / rm -rf). A link,
 dangling or not, is removed itself, never followed (#87)."
   (with-path-restarts
-    (let ((p (ensure-path designator)))
-      (cond
-        ((symlink-p p)
-         (unlink p :missing-ok t))
-        ((not (exists-p p))
+    (let* ((p (ensure-path designator))
+           (fs (path-filesystem p))
+           (pn (path-pathname p)))
+      (case (%entry-kind fs pn)
+        ((nil)
          (unless missing-ok
-           (error 'path-not-found :path p :filesystem (path-filesystem p)
+           (error 'path-not-found :path p :filesystem fs
                                   :message "rmtree target does not exist")))
-        ((directory-p p)
-         (dolist (child (iterdir p))
-           (rmtree child :missing-ok t))
-         (rmdir p))
-        (t
-         (unlink p :missing-ok t)))))
+        (:directory (%delete-tree fs (%ensure-directory-pathname pn)))
+        (t (fs-unlink fs pn :missing-ok t)))))
   (ensure-path designator))
 
-(defun copytree (source target &key (exist-ok nil) (replace t))
-  "Copy a directory tree (shutil.copytree). EXIST-OK keeps a pre-existing TARGET."
-  (with-path-restarts
-    (let ((src (ensure-path source))
-          (dst (ensure-path target)))
-      (unless (directory-p src)
-        (error 'path-error :path src :filesystem (path-filesystem src)
-               :message "copytree source is not a directory"))
-      (when (exists-p dst)
-        (unless (and exist-ok (directory-p dst))
-          (error 'path-exists-error :path dst :filesystem (path-filesystem dst)
-                 :message "copytree target exists")))
-      (mkdir dst :parents t :exist-ok t)
-      (dolist (child (iterdir src))
-        (let ((kid (join dst (name child))))
-          (if (directory-p child)
-              (copytree child kid :exist-ok t :replace replace)
-              (copy-path child kid :replace replace))))
-      dst)))
+(defun %copy-tree-across (sfs from dfs to replace)
+  "Copy the tree under the directory FROM on SFS into the directory TO on DFS
+(made when missing) through FS-READ-BYTES / FS-WRITE-BYTES. Links are copied
+as links; other kinds (fifos, sockets) are skipped. REPLACE NIL: an existing
+file or link at a destination signals PATH-EXISTS-ERROR."
+  (fs-mkdir dfs to :parents t :exist-ok t)
+  (%map-tree sfs from
+             (lambda (pn kind rel tag)
+               (declare (ignore tag))
+               (let* ((dst (fs-join dfs to rel))
+                      (present (%entry-kind dfs dst)))
+                 (flet ((clear ()
+                          (when (and present (not (eq present :directory)))
+                            (unless replace
+                              (error 'path-exists-error :filesystem dfs :path dst))
+                            (fs-unlink dfs dst))))
+                   (case kind
+                     (:directory
+                      (unless (eq present :directory)
+                        (clear)
+                        (fs-mkdir dfs (%ensure-directory-pathname dst) :exist-ok t))
+                      t)
+                     (:symlink
+                      (clear)
+                      (fs-create-symlink dfs dst (%pathname-as-posix (fs-read-symlink sfs pn)))
+                      nil)
+                     (:file
+                      (clear)
+                      (fs-write-bytes dfs dst (fs-read-bytes sfs pn))
+                      nil)))))))
 
-(defun %default-pathext ()
-  "PATHEXT entries on Windows (default .COM;.EXE;.BAT;.CMD), NIL elsewhere."
-  (when (uiop:os-windows-p)
-    (remove "" (uiop:split-string (or (process-protocol:environment-variable "PATHEXT") ".COM;.EXE;.BAT;.CMD")
-                                  :separator '(#\;))
-            :test #'string=)))
+(defun copytree (source target &key (exist-ok nil) (replace t))
+  "Copy a directory tree (shutil.copytree). EXIST-OK keeps a pre-existing
+TARGET directory and merges into it; REPLACE NIL then refuses to overwrite a
+file there (PATH-EXISTS-ERROR). Symlinks inside the tree are copied as links,
+never followed, as FS-COPY does. On one filesystem this is FS-COPY of the
+directory; across filesystems (a zip unpacked to disk, memory to local) the
+entries are copied through FS-READ-BYTES / FS-WRITE-BYTES."
+  (with-path-restarts
+    (let* ((src (ensure-path source))
+           (dst (ensure-path target))
+           (sfs (path-filesystem src))
+           (dfs (path-filesystem dst)))
+      (unless (directory-p src)
+        (error 'path-error :path src :filesystem sfs
+                           :message "copytree source is not a directory"))
+      (let ((existing (exists-p dst)))
+        (when existing
+          (unless (and exist-ok (directory-p dst))
+            (error 'path-exists-error :path dst :filesystem dfs
+                                      :message "copytree target exists")))
+        (if (and (eq sfs dfs) (or replace (not existing)))
+            (fs-copy sfs (path-pathname src) (path-pathname dst) :replace t)
+            (%copy-tree-across sfs (%ensure-directory-pathname (path-pathname src))
+                               dfs (%ensure-directory-pathname (path-pathname dst))
+                               replace)))
+      dst)))
 
 (defun %which-names (name pathext)
   "File names to try for NAME: NAME itself without PATHEXT; else NAME plus
@@ -444,33 +471,33 @@ dangling or not, is removed itself, never followed (#87)."
             (cons name with-ext)
             with-ext))))
 
+(defun %pathext (filesystem pathext)
+  "PATHEXT as given, or FILESYSTEM's FS-PROGRAM-EXTENSIONS for :DEFAULT."
+  (if (eq pathext :default)
+      (fs-program-extensions filesystem)
+      pathext))
+
 (defun %program-file (name &key base (filesystem *filesystem*) (pathext :default))
   "The program file NAME names on FILESYSTEM, or NIL: the one candidate test
    WHICH and RESOLVE-COMMAND-LINE share. NAME is joined onto BASE (a directory
-   path) when BASE is given, else parsed as is. PATHEXT: :DEFAULT (the PATHEXT
-   variable on Windows for local-filesystem, NIL otherwise) or a list of
-   extensions, expanded by %WHICH-NAMES. A candidate passes FILE-P, plus
-   EXECUTABLE-P on local-filesystem. A name the filesystem has no entry for
-   (wildcard characters included) is NIL."
-  (let* ((local-p (typep filesystem 'local-filesystem))
-         (names (%which-names name (if (eq pathext :default)
-                                       (and local-p (%default-pathext))
-                                       pathext))))
-    (dolist (n names)
-      (let ((candidate (if base
-                           (join base n)
-                           (ensure-path n :filesystem filesystem))))
-        (when (and (file-p candidate)
-                   (or (not local-p) (executable-p candidate)))
-          (return candidate))))))
+   path) when BASE is given, else parsed as is. PATHEXT: :DEFAULT
+   (FS-PROGRAM-EXTENSIONS) or a list of extensions, expanded by %WHICH-NAMES.
+   A candidate passes FILE-P and EXECUTABLE-P. A name the filesystem has no
+   entry for (wildcard characters included) is NIL."
+  (dolist (n (%which-names name (%pathext filesystem pathext)))
+    (let ((candidate (if base
+                         (join base n)
+                         (ensure-path n :filesystem filesystem))))
+      (when (and (file-p candidate) (executable-p candidate))
+        (return candidate)))))
 
 (defun which (name &key path (filesystem *filesystem*) (pathext :default))
   "First PATH entry that contains NAME (shutil.which). PATH is a string
-   (`:` / `;` on Windows) or a list of directory designators. On
-   local-filesystem also requires executable-p; other backends only file-p.
-   PATHEXT: extensions to try. :DEFAULT is the PATHEXT variable on Windows
-   for the local filesystem (so \"node\" finds node.exe), NIL otherwise. A
-   NAME that already ends in one is tried as is first."
+   (`:` / `;` on Windows) or a list of directory designators. A candidate
+   passes FILE-P and EXECUTABLE-P. PATHEXT: extensions to try. :DEFAULT is
+   FS-PROGRAM-EXTENSIONS (on the local filesystem the PATHEXT variable on
+   Windows, so \"node\" finds node.exe; NIL elsewhere). A NAME that already
+   ends in one is tried as is first."
   (let* ((sep (if (uiop:os-windows-p) #\; #\:))
          (dirs (cond
                  ((null path)
@@ -479,8 +506,7 @@ dangling or not, is removed itself, never followed (#87)."
                   (uiop:split-string path :separator (list sep)))
                  ((listp path) path)
                  (t (error 'path-error :message (format nil "bad PATH ~s" path))))))
-    (when (eq pathext :default)
-      (setf pathext (and (typep filesystem 'local-filesystem) (%default-pathext))))
+    (setf pathext (%pathext filesystem pathext))
     (dolist (dir dirs)
       (unless (or (null dir) (and (stringp dir) (zerop (length dir))))
         (let ((found (%program-file name :base (ensure-path dir :filesystem filesystem)
@@ -504,8 +530,7 @@ dangling or not, is removed itself, never followed (#87)."
          (texts (mapcar #'process-protocol:command-line-word-text words)))
     (when (and words
                (not (process-protocol:command-line-word-quoted-p (first words))))
-      (when (eq pathext :default)
-        (setf pathext (and (typep filesystem 'local-filesystem) (%default-pathext))))
+      (setf pathext (%pathext filesystem pathext))
       (let ((base (ensure-path (or directory (cwd :filesystem filesystem))
                                :filesystem filesystem :directory t))
             (start (process-protocol:command-line-word-start (first words))))

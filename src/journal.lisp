@@ -105,18 +105,11 @@ opaque: change it with REGISTER-WATCH-MECHANISM and
 UNREGISTER-WATCH-MECHANISM, which never modify the old list, so a LET
 binding of this variable scopes registrations.")
 
-(defstruct (%watch-mechanism (:constructor %make-watch-mechanism (name constructor rank probe))
-                             (:copier nil) (:predicate nil))
-  (name nil :read-only t)          ; keyword
-  (constructor nil :read-only t)   ; (fs directory matcher) -> journal
-  (rank 0 :read-only t)            ; integer, highest first
-  (probe nil :read-only t))        ; AVAILABLE-P: NIL (always) or (fs directory)
-
 (defun %find-watch-mechanism (name)
-  (find name *watch-mechanisms* :key #'%watch-mechanism-name))
+  (%find-mechanism '*watch-mechanisms* name))
 
 (defun %watch-mechanism-available-p (m fs directory)
-  (let ((probe (%watch-mechanism-probe m)))
+  (let ((probe (%mechanism-probe m)))
     (or (null probe) (and (funcall probe fs directory) t))))
 
 (defun register-watch-mechanism (name constructor &key (rank 0) available-p)
@@ -129,38 +122,23 @@ orders mechanisms, highest first; equal ranks keep registration order.
 AVAILABLE-P, NIL (always) or a function of (fs directory), tells whether the
 mechanism can watch that directory (the volume, the OS, the filesystem
 class). Returns NAME."
-  (check-type name (and keyword (not (member :poll :auto)))
-              "a watch mechanism keyword other than the reserved :POLL and :AUTO")
-  (check-type constructor (or function symbol))
-  (check-type rank integer)
-  (check-type available-p (or null function symbol))
-  (let ((new (%make-watch-mechanism name constructor rank available-p)))
-    ;; SUBSTITUTE and APPEND both return a fresh list (the old one is never
-    ;; modified, so an outer LET binding keeps its value).
-    (setf *watch-mechanisms*
-          (if (%find-watch-mechanism name)
-              (substitute new name *watch-mechanisms* :key #'%watch-mechanism-name)
-              (append *watch-mechanisms* (list new)))))
+  (%check-mechanism-args name '(:poll :auto) constructor rank available-p nil)
+  (%register-mechanism '*watch-mechanisms* (%make-mechanism name rank available-p constructor))
   name)
 
 (defun unregister-watch-mechanism (name)
   "Remove the mechanism NAME. → T when it was registered, else NIL."
-  (when (%find-watch-mechanism name)
-    (setf *watch-mechanisms* (remove name *watch-mechanisms* :key #'%watch-mechanism-name))
-    t))
+  (%unregister-mechanism '*watch-mechanisms* name))
 
 (defun watch-mechanisms (&optional fs directory)
   "Names of the registered mechanisms, best first (rank, then registration
 order), followed by :POLL. With FS and DIRECTORY, only the mechanisms
 available for that directory; :POLL is always last."
-  (let* ((dir (and fs directory (%dir-root fs directory)))
-         ;; LOOP COLLECT makes a fresh list: STABLE-SORT never sees
-         ;; *WATCH-MECHANISMS* itself.
-         (ms (loop for m in *watch-mechanisms*
-                   when (or (null dir) (%watch-mechanism-available-p m fs dir))
-                     collect m)))
-    (append (mapcar #'%watch-mechanism-name
-                    (stable-sort ms #'> :key #'%watch-mechanism-rank))
+  (let ((dir (and fs directory (%dir-root fs directory))))
+    (append (mapcar #'%mechanism-name
+                    (%ranked-mechanisms '*watch-mechanisms*
+                                        (lambda (m)
+                                          (or (null dir) (%watch-mechanism-available-p m fs dir)))))
             (list :poll))))
 
 ;;; --- default methods -----------------------------------------------------------
@@ -178,7 +156,7 @@ available for that directory; :POLL is always last."
       (let ((matcher (%resolve-ignore fs dir ignore))) ; :AUTO resolved once, here
         (if (eq name :poll)
             (make-instance 'poll-journal :filesystem fs :root dir :ignore matcher)
-            (let ((j (funcall (%watch-mechanism-constructor m) fs dir matcher)))
+            (let ((j (funcall (%mechanism-function m) fs dir matcher)))
               (unless (and (journal-p j) (journal-open-p j) (eq name (journal-mechanism j)))
                 (when (journal-p j)
                   (journal-close j))

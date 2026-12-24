@@ -151,6 +151,60 @@ LIMIT the whole tree is walked depth-first in TOP-DOWN / bottom-up order."
           (walk* root (when follow-symlinks (list (%real-key fs root))))
           (nreverse out)))))
 
+(defun %child-names (fs dir)
+  (remove-duplicates (mapcar #'%entry-name (fs-iterdir fs dir)) :test #'string=))
+
+(defun %entry-kind (fs pathname)
+  "Kind of the entry at PATHNAME itself (a link is never followed), from one
+FS-STAT: :FILE, :DIRECTORY, :SYMLINK or :OTHER; NIL when nothing is there."
+  (handler-case (file-stat-kind (fs-stat fs pathname :follow-symlinks nil))
+    (path-not-found () nil)))
+
+(defun %map-tree (fs dir function &key (order :pre) (select nil) (tag t))
+  "The one tree visitor (#122). Call FUNCTION with (pathname kind rel tag) for
+each entry under the directory DIR; links are never followed. KIND comes from
+%ENTRY-KIND (one stat per entry); an entry gone meanwhile is skipped.
+PATHNAME is in file form, in directory form for a :DIRECTORY. REL is the
+relative POSIX path. TAG: SELECT, when given, is called as (SELECT rel
+parent-tag) before the entry is stat'ed; NIL skips the entry, any other value
+is its tag (the top directory's tag is TAG). ORDER :PRE calls FUNCTION on a
+directory before its entries and descends only when FUNCTION returns true;
+:POST descends first, then calls FUNCTION."
+  (check-type order (member :pre :post))
+  (labels ((visit (d prefix parent-tag)
+             (dolist (name (%child-names fs d))
+               (let* ((rel (concatenate 'string prefix name))
+                      (tag (if select (funcall select rel parent-tag) parent-tag)))
+                 (when tag
+                   (let* ((pn (fs-join fs d name)) ; file form: lstat sees a link itself
+                          (kind (%entry-kind fs pn))
+                          (pn (if (eq kind :directory) (%ensure-directory-pathname pn) pn)))
+                     (case kind
+                       ((nil))
+                       (:directory
+                        (ecase order
+                          (:pre (when (funcall function pn kind rel tag)
+                                  (visit pn (concatenate 'string rel "/") tag)))
+                          (:post (visit pn (concatenate 'string rel "/") tag)
+                                 (funcall function pn kind rel tag))))
+                       (t (funcall function pn kind rel tag)))))))))
+    (visit (%ensure-directory-pathname dir) "" tag))
+  nil)
+
+(defun %delete-tree (fs dir &key keep-root)
+  "Delete the tree under the directory DIR (and DIR unless KEEP-ROOT).
+Symlinks are removed, never followed."
+  (when (fs-directory-p fs dir)
+    (%map-tree fs dir
+               (lambda (pn kind rel tag)
+                 (declare (ignore rel tag))
+                 (if (eq kind :directory)
+                     (fs-rmdir fs pn)
+                     (fs-unlink fs pn :missing-ok t)))
+               :order :post)
+    (unless keep-root
+      (fs-rmdir fs (%ensure-directory-pathname dir)))))
+
 ;;; --- glob ------------------------------------------------------------------------
 
 (defmethod fs-list-directory ((fs filesystem) directory)

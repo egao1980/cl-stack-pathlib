@@ -177,6 +177,12 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.24.0:**
+- `which` / `resolve-command-line` ask the backend: `fs-executable-p` has a default on `filesystem` (an execute bit in `fs-stat`'s mode; no modes: any regular file), and the new generic `fs-program-extensions` gives the `:pathext :default` list (local: `PATHEXT` on Windows) (#126). Memory and zip files now answer `executable-p` T.
+- `fs-write-atomic` is a template on `filesystem`; a backend supplies `fs-atomic-write-target` and `fs-atomic-replace` (#130). It returns the absolute path on every backend. Watch and clone mechanisms share one registry; a bad registration argument is a `type-error`.
+- `snapshot-manifest-octets` signals `snapshot-error` for the faults the parser rejects, including an entry under a symlink entry (#125).
+- One tree visitor for `rmtree`, `copytree`, snapshots, areas and the local tree copy, one stat per entry (#122). `copytree` copies links as links (as `fs-copy`) and works across filesystems (memory or zip to disk).
+
 **0.23.5:** the plain forwarding facade functions (probes, `iterdir`, `mkdir`, `rename-path`, `read-range`, `stat`, `set-mtime` and others) come from one internal definer, so each has a docstring and its restart wrapping is stated in one line (#121). Exports and behaviour unchanged.
 
 **0.23.4:** `readable-p`, `writable-p` and `executable-p` on the local filesystem ask access(2) (java.nio `Files` on ABCL) on every Lisp (#127). Nothing is opened or written: a FIFO answers at once, `writable-p` on a directory checks that directory, and a missing path is writable when its parent allows creating it. `executable-p` follows the caller's permissions, not the owner bit. Windows SBCL keeps the open/probe fallback.

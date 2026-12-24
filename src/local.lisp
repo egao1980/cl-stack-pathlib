@@ -470,6 +470,16 @@ parent directory (write and search permission there). Writes nothing."
         #-sbcl nil
         answer)))
 
+(defun %default-pathext ()
+  "PATHEXT entries on Windows (default .COM;.EXE;.BAT;.CMD), NIL elsewhere."
+  (when (uiop:os-windows-p)
+    (remove "" (uiop:split-string (or (process-protocol:environment-variable "PATHEXT") ".COM;.EXE;.BAT;.CMD")
+                                  :separator '(#\;))
+            :test #'string=)))
+
+(defmethod fs-program-extensions ((fs local-filesystem))
+  (%default-pathext))
+
 (defmethod fs-file-size ((fs local-filesystem) pathname)
   "Bytes in the file PATHNAME (a final link is followed). A directory is 0
 on every backend, as its STAT :size (#33)."
@@ -943,22 +953,17 @@ with, leaves TO.bak behind."
   "Something (a dangling link too) is at PATHNAME."
   (or (fs-symlink-p fs pathname) (fs-exists-p fs pathname)))
 
-(defun %local-child-names (fs dir)
-  (remove-duplicates (mapcar #'%entry-name (fs-iterdir fs dir)) :test #'string=))
-
 (defun %local-tree-copy-conflict (fs from to)
   "First pathname under the real directory TO where a file or link of the
 tree FROM would replace a real directory, or NIL."
-  (dolist (name (%local-child-names fs from))
-    (let ((src (fs-join fs from name))
-          (dst (fs-join fs to name)))
-      (when (%local-real-dir-p fs dst)
-        (if (%local-real-dir-p fs src)
-            (let ((below (%local-tree-copy-conflict
-                          fs (%ensure-directory-pathname src)
-                          (%ensure-directory-pathname dst))))
-              (when below (return below)))
-            (return dst))))))
+  (%map-tree fs from
+             (lambda (src kind rel tag)
+               (declare (ignore src tag))
+               (let ((dst (fs-join fs (%ensure-directory-pathname to) rel)))
+                 (when (%local-real-dir-p fs dst)
+                   (if (eq kind :directory)
+                       t                ; both real directories: look below
+                       (return-from %local-tree-copy-conflict dst)))))))
 
 (defun %local-copy-tree (fs from to)
   (let ((dir (%ensure-directory-pathname to)))
@@ -966,17 +971,24 @@ tree FROM would replace a real directory, or NIL."
       (when (%local-present-p fs to)
         (fs-unlink fs (fs-join fs (fs-parent fs dir) (%entry-name dir))))
       (fs-mkdir fs dir :parents nil :exist-ok t))
-    (dolist (name (%local-child-names fs from))
-      (let ((src (fs-join fs from name))
-            (dst (fs-join fs dir name)))
-        (cond ((fs-symlink-p fs src)
-               (when (%local-present-p fs dst) (fs-unlink fs dst))
-               (fs-create-symlink fs dst (%pathname-as-posix (fs-read-symlink fs src))))
-              ((fs-directory-p fs src)
-               (%local-copy-tree fs (%ensure-directory-pathname src) dst))
-              (t
-               (when (fs-symlink-p fs dst) (fs-unlink fs dst))
-               (%local-copy-file src dst)))))))
+    (%map-tree fs from
+               (lambda (src kind rel tag)
+                 (declare (ignore tag))
+                 (let ((dst (fs-join fs dir rel)))
+                   (case kind
+                     (:symlink
+                      (when (%local-present-p fs dst) (fs-unlink fs dst))
+                      (fs-create-symlink fs dst (%pathname-as-posix (fs-read-symlink fs src)))
+                      nil)
+                     (:directory
+                      (unless (%local-real-dir-p fs dst)
+                        (when (%local-present-p fs dst) (fs-unlink fs dst))
+                        (fs-mkdir fs (%ensure-directory-pathname dst) :parents nil :exist-ok t))
+                      t)
+                     (:file
+                      (when (fs-symlink-p fs dst) (fs-unlink fs dst))
+                      (%local-copy-file src dst)
+                      nil)))))))
 (defmethod fs-create-symlink ((fs local-filesystem) link target)
   ;; TARGET is stored as written: its POSIX string, never NAMESTRING, which
   ;; escapes * ? [ (#88).
@@ -1599,53 +1611,40 @@ included), so atomic writes go through links."
                             (uiop:merge-pathnames* to (uiop:pathname-directory-pathname pn))))))
     pn))
 
-(defmethod fs-write-atomic ((fs local-filesystem) pathname bytes &key expected-hash mode)
-  (check-type mode (or null (integer 0)))
-  (let* ((pn (fs-parse fs pathname))
-         (vec (%coerce-octets bytes))
-         (target (%local-write-target fs (fs-absolute fs pn))))
-    (when (fs-directory-p fs target)
-      (error 'path-error :filesystem fs :path pn :message "target is a directory"))
-    (flet ((write-it (&optional inspected)
-             (declare (ignore inspected))
-             (ensure-directories-exist target)
-             ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
-             ;; an existing file's mode is kept (mkstemp), then chmod to that mode
-             ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
-             ;; creates with the default and chmods afterwards.
-             (let* ((keep (and (null mode)
-                               (let ((m (%local-raw-stat target t)))
-                                 (and m (logand m #o7777)))))
-                    (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
-                    (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
-                                                (uiop:pathname-directory-pathname target)))
-                    (created nil)
-                    (done nil))
-               (unwind-protect
-                    (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
-                      (setf created t)
-                      (unwind-protect
-                           (progn
-                             (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
-                             (write-sequence vec s)
-                             (finish-output s))
-                        (close s))
-                      (cond (keep (%local-chmod tmp keep))
-                            ((and mode (not native)) (%local-chmod tmp create-mode)))
-                      (%local-rename fs tmp target)
-                      (setf done t))
-                 (when (and created (not done))
-                   (handler-case (delete-file tmp)
-                     (file-error () nil)))))))
-      ;; Check and rename under the path lock (#51).
-      (multiple-value-bind (written current)
-          (%cas-write fs pn (namestring target) expected-hash
-                      (lambda ()
-                        (and (fs-file-p fs target) (fs-content-hash fs target)))
-                      #'write-it)
-        (if written
-            (values pn (octets-hash vec) t)
-            (values pn current nil))))))
+(defmethod fs-atomic-write-target ((fs local-filesystem) pathname)
+  (%local-write-target fs pathname))
+
+(defmethod fs-atomic-replace ((fs local-filesystem) target octets mode)
+  ;; A temp file in TARGET's directory, then rename(2).
+  (ensure-directories-exist target)
+  ;; Create mode (umask applies, as os.open): MODE when given; #o600 when
+  ;; an existing file's mode is kept (mkstemp), then chmod to that mode
+  ;; exactly (copymode); #o666 for a new file. A Lisp without open(2)
+  ;; creates with the default and chmods afterwards.
+  (let* ((keep (and (null mode)
+                    (let ((m (%local-raw-stat target t)))
+                      (and m (logand m #o7777)))))
+         (create-mode (cond (mode (logand mode #o7777)) (keep #o600) (t #o666)))
+         (tmp (uiop:merge-pathnames* (uiop:parse-unix-namestring (%atomic-temp-name target))
+                                     (uiop:pathname-directory-pathname target)))
+         (created nil)
+         (done nil))
+    (unwind-protect
+         (multiple-value-bind (s native) (%local-create-temp fs tmp create-mode)
+           (setf created t)
+           (unwind-protect
+                (progn
+                  (when *atomic-write-temp-hook* (funcall *atomic-write-temp-hook* tmp))
+                  (write-sequence octets s)
+                  (finish-output s))
+             (close s))
+           (cond (keep (%local-chmod tmp keep))
+                 ((and mode (not native)) (%local-chmod tmp create-mode)))
+           (%local-rename fs tmp target)
+           (setf done t))
+      (when (and created (not done))
+        (handler-case (delete-file tmp)
+          (file-error () nil))))))
 
 (defmethod fs-chmod ((fs local-filesystem) pathname mode)
   (check-type mode (integer 0))

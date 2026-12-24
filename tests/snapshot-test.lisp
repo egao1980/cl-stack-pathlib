@@ -37,6 +37,23 @@
                   (octets (format nil "cl-stack-pathlib tree v1~%100644 ~A 9 short~%" (h ""))))
                  'snapshot-error))))
 
+(deftest snapshot-manifest-writer-faults
+  ;; #125: the writer signals SNAPSHOT-ERROR for the faults the parser rejects.
+  (flet ((writer-error (&rest entries)
+           (handler-case (progn (snapshot-manifest-octets entries) nil)
+             (snapshot-error (c) (princ-to-string c)))))
+    (let ((dup (writer-error (make-snapshot-entry "a" :file (h ""))
+                             (make-snapshot-entry "a" :file (h "x"))))
+          (hash (writer-error (make-snapshot-entry "a" :file "sha256:XYZ")))
+          (path (writer-error (make-snapshot-entry "a/../b" :file (h ""))))
+          (link (writer-error (make-snapshot-entry "l" :symlink (h "/t"))
+                              (make-snapshot-entry "l/x" :file (h "")))))
+      (ok (search "duplicate path" dup) dup)
+      (ok (search "bad hash" hash) hash)
+      (ok (search "bad path" path) path)
+      (ok (search "under the symlink entry" link) link)))
+  (ok (signals (snapshot-manifest-octets (list "a")) 'type-error)))
+
 (deftest-parametrize snapshot-store-blobs
     ((store-kind) :ids ("memory" "directory") (:memory) (:directory))
   (with-r4a (work store :local store-kind)

@@ -239,8 +239,31 @@ after the last one written."
   (octets-hash (fs-read-bytes fs pathname)))
 
 (defmethod fs-write-atomic ((fs filesystem) pathname bytes &key expected-hash mode)
-  (declare (ignore bytes expected-hash mode))
-  (%unsupported fs 'fs-write-atomic pathname))
+  ;; The template: backends supply FS-ATOMIC-WRITE-TARGET and FS-ATOMIC-REPLACE.
+  (check-type mode (or null (integer 0)))
+  (let* ((abs (fs-absolute fs pathname))
+         (vec (copy-seq (%coerce-octets bytes)))   ; checked + unaliased before any change
+         (target (fs-atomic-write-target fs abs)))
+    (when (fs-directory-p fs target)
+      (error 'path-error :filesystem fs :path abs :message "target is a directory"))
+    ;; Check and replace under the path lock (#51).
+    (multiple-value-bind (written current)
+        (%cas-write fs abs (if (pathnamep target) (namestring target) (princ-to-string target))
+                    expected-hash
+                    (lambda () (and (fs-file-p fs target) (fs-content-hash fs target)))
+                    (lambda (&optional inspected)
+                      (declare (ignore inspected))
+                      (fs-atomic-replace fs target vec mode)))
+      (if written
+          (values abs (octets-hash vec) t)
+          (values abs current nil)))))
+
+(defmethod fs-atomic-write-target ((fs filesystem) pathname)
+  pathname)
+
+(defmethod fs-atomic-replace ((fs filesystem) target octets mode)
+  (declare (ignore octets mode))
+  (%unsupported fs 'fs-write-atomic target))
 
 (defmethod fs-chmod ((fs filesystem) pathname mode)
   (check-type mode (integer 0))
@@ -273,6 +296,14 @@ a backend without modes."
                      ((fs-exists-p fs real) (make :other 0 nil))
                      (t (error 'path-not-found :filesystem fs :path pn
                                                :message "path does not exist")))))))))
+
+(defmethod fs-program-extensions ((fs filesystem))
+  nil)
+
+(defmethod fs-executable-p ((fs filesystem) pathname)
+  (and (fs-file-p fs pathname)
+       (let ((mode (file-stat-mode (fs-stat fs pathname))))
+         (or (null mode) (logtest mode #o111)))))
 
 (defmethod fs-grep-matcher ((fs filesystem) pattern &key case-insensitive)
   (declare (ignore pattern case-insensitive))

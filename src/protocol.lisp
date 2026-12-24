@@ -75,7 +75,17 @@ access, links not resolved), as Python's os.path.normpath."))
 (defgeneric fs-symlink-p (fs pathname))
 (defgeneric fs-readable-p (fs pathname))
 (defgeneric fs-writable-p (fs pathname))
-(defgeneric fs-executable-p (fs pathname))
+(defgeneric fs-executable-p (fs pathname)
+  (:documentation "True when PATHNAME names a program file the caller may run.
+The default: a regular file (FS-FILE-P) whose FS-STAT mode has an execute
+bit; on a backend with no modes (mode NIL) every regular file counts. WHICH
+and RESOLVE-COMMAND-LINE use it on every backend."))
+
+(defgeneric fs-program-extensions (fs)
+  (:documentation "File name extensions (strings such as \".EXE\") WHICH and
+RESOLVE-COMMAND-LINE try after a bare program name when :PATHEXT is :DEFAULT.
+The default is NIL; the local filesystem answers the PATHEXT variable on
+Windows."))
 (defgeneric fs-file-size (fs pathname))
 (defgeneric fs-last-modified (fs pathname))
 
@@ -189,6 +199,20 @@ without modes (see FS-CHMOD).
 Returns (values pathname hash written-p): HASH is the digest of the content
 now at PATHNAME (BYTES, or the current content after USE-CURRENT)."))
 
+(defgeneric fs-atomic-replace (fs target octets mode)
+  (:documentation "FS-WRITE-ATOMIC's second primitive: replace the file TARGET
+(from FS-ATOMIC-WRITE-TARGET, not a directory) with OCTETS so that readers
+see the old or the new content, creating missing parent directories. MODE
+as for FS-WRITE-ATOMIC. FS-WRITE-ATOMIC calls it under the path lock, after
+its argument and compare-and-swap checks. The default signals
+UNSUPPORTED-OPERATION."))
+
+(defgeneric fs-atomic-write-target (fs pathname)
+  (:documentation "FS-WRITE-ATOMIC's first primitive: the file a write to
+PATHNAME (absolute) replaces, its symlinks followed (a dangling link's
+target included), as a pathname designator FS accepts. The default is
+PATHNAME."))
+
 (defgeneric fs-chmod (fs pathname mode)
   (:documentation "Set the permission bits of PATHNAME (symlinks followed) to
 MODE, an integer (LOGAND #o7777 is used: #o755, #o644 …). Returns T when the
@@ -245,8 +269,8 @@ that loads one specializes this."))
 
 (defclass read-only-filesystem (filesystem) ()
   (:documentation "Mixin for a backend that cannot change its tree: FS-MKDIR,
-FS-RMDIR, FS-UNLINK, FS-TOUCH, FS-RENAME, FS-COPY, FS-WRITE-BYTES and
-FS-MAKE-TEMP signal UNSUPPORTED-OPERATION."))
+FS-RMDIR, FS-UNLINK, FS-TOUCH, FS-RENAME, FS-COPY, FS-WRITE-BYTES,
+FS-WRITE-ATOMIC and FS-MAKE-TEMP signal UNSUPPORTED-OPERATION."))
 
 (defmethod fs-mkdir ((fs read-only-filesystem) pathname &key parents exist-ok)
   (declare (ignore parents exist-ok))
@@ -274,6 +298,10 @@ FS-MAKE-TEMP signal UNSUPPORTED-OPERATION."))
 (defmethod fs-write-bytes ((fs read-only-filesystem) pathname bytes &key append if-exists if-does-not-exist)
   (declare (ignore bytes append if-exists if-does-not-exist))
   (%unsupported fs 'fs-write-bytes pathname))
+
+(defmethod fs-write-atomic ((fs read-only-filesystem) pathname bytes &key expected-hash mode)
+  (declare (ignore bytes expected-hash mode))
+  (%unsupported fs 'fs-write-atomic pathname))
 
 (defmethod fs-make-temp ((fs read-only-filesystem) &key directory prefix suffix)
   (declare (ignore directory prefix suffix))

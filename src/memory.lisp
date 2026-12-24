@@ -183,10 +183,6 @@ stat(2) is for the predicates."
   (or (fs-exists-p fs pathname)
       (fs-directory-p fs (fs-parent fs (fs-absolute fs pathname)))))
 
-(defmethod fs-executable-p ((fs memory-filesystem) pathname)
-  (declare (ignore pathname))
-  nil)
-
 (defmethod fs-file-size ((fs memory-filesystem) pathname)
   "Bytes in the file PATHNAME (a final link is followed); a directory is 0."
   (if (fs-directory-p fs pathname)
@@ -476,27 +472,14 @@ named under PATHNAME as given."
   (let ((ent (gethash key (memory-fs-root fs))))
     (and (consp ent) (eq (car ent) :file) ent)))
 
-(defmethod fs-write-atomic ((fs memory-filesystem) pathname bytes &key expected-hash mode)
+(defmethod fs-atomic-write-target ((fs memory-filesystem) pathname)
+  (%mem-follow-symlink fs (%mem-key fs pathname)))
+
+(defmethod fs-atomic-replace ((fs memory-filesystem) target octets mode)
   ;; One table update: readers see the old entry or the new one. No modes.
-  ;; The check and the update run under the path lock (#51).
-  (check-type mode (or null (integer 0)))
-  (let* ((abs (fs-absolute fs pathname))
-         (vec (copy-seq (%coerce-octets bytes)))   ; checked + unaliased before any change
-         (key (%mem-follow-symlink fs (%mem-key fs abs)))
-         (root (memory-fs-root fs)))
-    (when (eq (gethash key root) :dir)
-      (error 'path-error :filesystem fs :path abs :message "target is a directory"))
-    (multiple-value-bind (written current)
-        (%cas-write fs abs key expected-hash
-                    (lambda ()
-                      (and (%mem-file-entry fs key) (fs-content-hash fs key)))
-                    (lambda (&optional inspected)
-                      (declare (ignore inspected))
-                      (fs-mkdir fs (fs-parent fs (fs-parse fs key)) :parents t :exist-ok t)
-                      (setf (gethash key root) (list :file vec (get-universal-time)))))
-      (if written
-          (values abs (octets-hash vec) t)
-          (values abs current nil)))))
+  (declare (ignore mode))
+  (fs-mkdir fs (fs-parent fs (fs-parse fs target)) :parents t :exist-ok t)
+  (setf (gethash target (memory-fs-root fs)) (list :file octets (get-universal-time))))
 
 (defun %mem-open-output (fs pathname kind if-exists if-does-not-exist)
   "Open PATHNAME on FS for output, creating or truncating as IF-EXISTS says."

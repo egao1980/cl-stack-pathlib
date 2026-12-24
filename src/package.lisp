@@ -406,4 +406,7 @@
    #:fs-set-executable
    #:fs-copy-file-content
    #:fs-beneath-refuses-links-p
-   #:unsupported-operation-operation))
+   #:unsupported-operation-operation
+   #:fs-program-extensions
+   #:fs-atomic-write-target
+   #:fs-atomic-replace))
