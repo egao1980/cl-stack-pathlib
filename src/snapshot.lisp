@@ -140,7 +140,7 @@ OCTETS-HASH of the result is the snapshot id."
             (error "Snapshot entry ~S has a malformed hash ~S." (snapshot-entry-path e) hash))
           (when (%snapshot-bad-path-p (snapshot-entry-path e))
             (error "Snapshot entry path ~S is not a relative POSIX path." (snapshot-entry-path e)))
-          (put (utf8-string-to-octets
+          (put (utf8-encode
                 (format nil "~A ~A ~D " (%snapshot-mode-code (snapshot-entry-mode e)) hash
                         (length path))))
           (put path)

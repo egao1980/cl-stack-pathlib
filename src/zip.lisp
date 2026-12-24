@@ -58,32 +58,6 @@
         (unless (gethash s table)
           (setf (gethash s table) :dir))))))
 
-(defun %pct-decode (s)
-  "Decode %XX escapes in S as UTF-8 octets; other characters stay as they are
-and a % without two hex digits is kept literally."
-  (let ((octets (make-array (length s) :element-type '(unsigned-byte 8)
-                                       :adjustable t :fill-pointer 0)))
-    (loop with i = 0
-          while (< i (length s))
-          do (let* ((c (char s i))
-                    (code (and (char= c #\%) (<= (+ i 3) (length s))
-                               (every (lambda (h) (digit-char-p h 16))
-                                      (subseq s (1+ i) (+ i 3)))
-                               (parse-integer s :start (1+ i) :end (+ i 3) :radix 16))))
-               (cond (code (vector-push-extend code octets) (incf i 3))
-                     (t (loop for b across (utf8-encode s :start i :end (1+ i))
-                              do (vector-push-extend b octets))
-                        (incf i)))))
-    (values (utf8-decode (coerce octets '(simple-array (unsigned-byte 8) (*)))))))
-
-(defun %pct-encode-archive (s)
-  (with-output-to-string (out)
-    (loop for c across s
-          do (if (or (char= c #\%) (char= c #\!) (char= c #\Space)
-                     (char= c #\#) (char= c #\?))
-                 (format out "%~2,'0X" (char-code c))
-                 (write-char c out)))))
-
 (defun %drive-letter-prefix (s)
   "If S is C:… or /C:… (colon or historic |), return (values DRIVE rest)."
   (flet ((drive-at (i)
@@ -99,7 +73,7 @@ and a % without two hex digits is kept literally."
 (defun %normalize-archive-string (s)
   "Archive half of a zip: URI → native namestring (C:/… or /tmp/…).
    Accepts file: prefix, empty authority, /C:/ and C:/ (RFC 8089)."
-  (let ((s (%pct-decode (substitute #\/ #\\ (string s)))))
+  (let ((s (encoding-protocol:percent-decode (substitute #\/ #\\ (string s)) :lenient t)))
     (when (and (>= (length s) 5) (string-equal (subseq s 0 5) "file:"))
       (setf s (subseq s 5)))
     (when (and (>= (length s) 2) (char= (char s 0) #\/) (char= (char s 1) #\/))
@@ -188,7 +162,9 @@ and a % without two hex digits is kept literally."
          (t (concatenate 'string "/" native)))))))
 
 (defun %zip-archive-uri (archive)
-  (%pct-encode-archive (%file-uri-path archive)))
+  "Archive half of a zip: URI: the RFC 8089 path, percent-encoded as UTF-8.
+`/` and a drive's `:` stay; `!` (the entry separator) is escaped."
+  (encoding-protocol:percent-encode (%file-uri-path archive) :safe "/:"))
 
 (defun parse-zip-uri (uri)
   (let* ((rest (cond ((and (>= (length uri) 6)
@@ -203,7 +179,7 @@ and a % without two hex digits is kept literally."
          (entry (if bang (subseq rest (1+ bang)) "/")))
     (when (zerop (length archive))
       (error 'path-error :path uri :message "zip:// URI missing archive path"))
-    (let ((fs (make-zip-filesystem (%normalize-archive-string archive))))
+    (let ((fs (make-zip-filesystem (uiop:parse-native-namestring (%normalize-archive-string archive)))))
       (make-path (fs-parse fs (if (plusp (length entry)) entry "/"))
                  :filesystem fs))))
 

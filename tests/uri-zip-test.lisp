@@ -6,6 +6,15 @@
     (ok (typep (path-filesystem p) 'local-filesystem))
     (ok (posix= p "/tmp/cl-stack-pathlib-uri.txt"))))
 
+(deftest file-uri-percent-decoding
+  "#118: file: URIs are percent-decoded; the host is localhost or empty."
+  (ok (posix= (ensure-path "file:///tmp/a%20b") "/tmp/a b"))
+  (ok (posix= (ensure-path "file://localhost/tmp/caf%C3%A9")
+              (concatenate 'string "/tmp/caf" (string (code-char #xE9)))))
+  (ok (signals (ensure-path "file://localhostX/tmp/a") 'path-error))
+  (ok (string= (as-uri (ensure-path "/tmp/a b")) "file:///tmp/a%20b"))
+  (ok (posix= (ensure-path (as-uri (ensure-path "/tmp/50%/x"))) "/tmp/50%/x")))
+
 (deftest zip-stored-roundtrip
   (clear-zip-filesystem-cache)
   (let* ((bytes (write-zip-bytes
@@ -132,9 +141,17 @@
         (uiop:delete-directory-tree root :validate t :if-does-not-exist :ignore)
         (clear-zip-filesystem-cache)))))
 
-(deftest zip-percent-decode-utf8
-  (ok (string= (map 'string #'code-char '(#x63 #x61 #x66 #xE9 #x2F #x78))
-               (cl-stack-pathlib::%pct-decode "caf%C3%A9/x")))
-  (ok (string= "a b%zz" (cl-stack-pathlib::%pct-decode "a%20b%zz")))
-  (ok (string= (map 'string #'code-char '(#xE9 #x21))
-               (cl-stack-pathlib::%pct-decode (map 'string #'code-char '(#xE9 #x25 #x32 #x31))))))
+(deftest zip-uri-non-ascii-archive-round-trip
+  "#118: the archive half of a zip: URI is UTF-8 percent-encoding."
+  (clear-zip-filesystem-cache)
+  (with-temp-directory (dir)
+    (let ((zip (path-pathname
+                (join dir (concatenate 'string "caf" (string (code-char #xE9)) " 1!.zip")))))
+      (unwind-protect
+           (progn
+             (write-zip-file zip '(("x.txt" "ok")))
+             (let ((uri (as-uri (zip-path zip "/x.txt"))))
+               (ok (search "caf%C3%A9%201%21.zip!/x.txt" uri) uri)
+               (clear-zip-filesystem-cache)
+               (ok (string= (read-text uri) "ok"))))
+        (clear-zip-filesystem-cache)))))

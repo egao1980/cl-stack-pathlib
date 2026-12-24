@@ -588,19 +588,23 @@ written-p); APPEND cannot be combined with them."
           (%wrap fs (fs-write-bytes fs (path-pathname p) bytes :append append))))))
 
 (defun read-text (designator &key (encoding :utf-8) (errors :strict))
-  "Text of DESIGNATOR. ERRORS :STRICT (the default) signals
-UTF8-DECODING-ERROR on ill-formed input, with the restarts USE-VALUE and
-CONTINUE (see UTF8-DECODE-STRICT); :REPLACE decodes each ill-formed sequence
-as U+FFFD."
+  "Text of DESIGNATOR in ENCODING (any encoding-protocol charset; an unknown
+one signals ENCODING-PROTOCOL:ENCODING-UNKNOWN-ENCODING). UTF-8 with ERRORS
+:STRICT (the default) signals UTF8-DECODING-ERROR on ill-formed input, with
+the restarts USE-VALUE and CONTINUE (see UTF8-DECODE-STRICT); :REPLACE decodes
+each ill-formed sequence as U+FFFD."
   (check-type errors (member :strict :replace))
-  (ecase encoding
-    (:utf-8 (let ((octets (read-bytes designator)))
-              (if (eq errors :strict)
-                  (utf8-decode-strict octets)
-                  (utf8-decode octets))))))
+  (let ((octets (read-bytes designator)))
+    (cond ((not (eq (encoding-protocol:normalize-encoding encoding) :utf-8))
+           (encoding-protocol:decode octets :encoding encoding))
+          ((eq errors :strict) (utf8-decode-strict octets))
+          (t (utf8-decode octets)))))
 
 (defun write-text (designator text &key (encoding :utf-8) append atomic expected-hash)
-  (ecase encoding
-    (:utf-8 (write-bytes designator (utf8-encode text)
-                         :append append :atomic atomic :expected-hash expected-hash))
-    (otherwise (error "unsupported text encoding ~S" encoding))))
+  "Write TEXT to DESIGNATOR in ENCODING (any encoding-protocol charset; an
+unknown one signals ENCODING-PROTOCOL:ENCODING-UNKNOWN-ENCODING)."
+  (write-bytes designator
+               (if (eq (encoding-protocol:normalize-encoding encoding) :utf-8)
+                   (utf8-encode text)
+                   (encoding-protocol:encode text :encoding encoding))
+               :append append :atomic atomic :expected-hash expected-hash))

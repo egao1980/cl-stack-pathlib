@@ -1149,7 +1149,11 @@ identity), equal absolute paths."
                  (namestring (fs-absolute fs b)))))))
 
 (defmethod fs-as-uri ((fs local-filesystem) pathname)
-  (format nil "file://~A" (uiop:unix-namestring (fs-absolute fs pathname))))
+  "file:// URI of PATHNAME, the path percent-encoded as UTF-8 (`/` stays), as
+Python's Path.as_uri."
+  (format nil "file://~A"
+          (encoding-protocol:percent-encode (uiop:unix-namestring (fs-absolute fs pathname))
+                                            :safe "/")))
 
 ;;; --- H2a: ranged / streaming reads, hashes, atomic writes, stat -------------
 
@@ -1688,17 +1692,27 @@ MAKE-LOCAL-FILESYSTEM."
   *local-filesystem*)
 
 (defun %parse-file-uri (uri)
-  (let* ((rest (if (and (>= (length uri) 7)
-                        (string-equal (subseq uri 0 7) "file://"))
-                   (subseq uri 7)
-                   uri))
-         (path (cond ((and (>= (length rest) 9)
-                           (string-equal (subseq rest 0 9) "localhost"))
-                      (subseq rest 9))
-                     (t rest))))
+  "Path of a file: URI (RFC 8089): an empty or `localhost` authority (any
+other host is a PATH-ERROR), the path percent-decoded as UTF-8 (a malformed
+escape stays literal)."
+  (let* ((authority-p (and (>= (length uri) 7)
+                           (string-equal (subseq uri 0 7) "file://")))
+         (rest (if authority-p (subseq uri 7) uri))
+         (slash (unless (%drive-letter-prefix rest) ; file://C:/x: a drive, no host
+                  (position #\/ rest)))
+         (host (cond ((or (not authority-p) (%drive-letter-prefix rest)) "")
+                     (slash (subseq rest 0 slash))
+                     (t rest)))
+         (path (cond ((or (not authority-p) (%drive-letter-prefix rest)) rest)
+                     (slash (subseq rest slash))
+                     (t ""))))
+    (unless (member host '("" "localhost") :test #'string-equal)
+      (error 'path-error :path uri :message "file:// URI names a host other than localhost"))
     (when (zerop (length path))
       (error 'path-error :path uri :message "file:// URI missing path"))
-    (make-path (fs-parse *local-filesystem* path) :filesystem *local-filesystem*)))
+    (make-path (fs-parse *local-filesystem*
+                         (encoding-protocol:percent-decode path :lenient t))
+               :filesystem *local-filesystem*)))
 
 (register-uri-scheme "file" #'%parse-file-uri)
 

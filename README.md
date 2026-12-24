@@ -128,7 +128,7 @@ A pure-Lisp UTF-8 codec (RFC 3629) that behaves the same on every backend and im
 (read-text "x.txt" :errors :replace)  ; never signals
 ```
 
-`utf8-decode-strict` rejects overlongs, surrogates, code points past U+10FFFF, stray or missing continuation octets and truncated sequences. It signals `utf8-decoding-error` (readers `utf8-decoding-error-octets` and `utf8-decoding-error-position`) with the restarts `use-value` and `continue`. `read-text` is strict by default now. `read-lines` and character streams from `open-path` decode leniently.
+`utf8-decode-strict` rejects overlongs, surrogates, code points past U+10FFFF, stray or missing continuation octets and truncated sequences. It signals `utf8-decoding-error`, an `encoding-protocol:encoding-decode-error` (readers `utf8-decoding-error-octets` and `utf8-decoding-error-position`) with the restarts `use-value` and `continue`. `read-text` is strict by default now. `read-lines` and character streams from `open-path` decode leniently.
 
 Glob patterns use fnmatch rules on each `/`-separated segment: `*`, `?`, `[a-z]`, `[!x]` and backslash escapes, none of which matches `/`. A `**` segment matches any number of directories. The same matcher runs on every backend, and names are compared as strings, so `[` in a file name is an ordinary character. `rglob` matches the pattern at any depth, and `match-p` follows `PurePath.match`.
 
@@ -176,6 +176,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.22.0:** text and URIs go through encoding-protocol 0.17 (#118). `read-text` / `write-text` take any encoding-protocol charset (`:encoding :latin-1`); an unknown one signals `encoding-protocol:encoding-unknown-encoding`. `utf8-decoding-error` is an `encoding-protocol:encoding-decode-error` (make it with `:source` / `:position`); the `utf8-*` functions are thin wrappers. `file:` URIs are percent-decoded (`file:///tmp/a%20b` is `/tmp/a b`), a host other than `localhost` is a `path-error`, and `as-uri` percent-encodes the path as UTF-8, as Python's `as_uri`. The archive half of a `zip:` URI is UTF-8 percent-encoding, so non-ASCII archive names round-trip. The pre-0.6 `utf8-octets-to-string` / `utf8-string-to-octets` internals are gone.
 
 **0.21.0:** failures are no longer quiet (#117). Local `walk` signals `path-error` (with `:cause`) for a directory it cannot read; restart `continue` walks on with it as empty. `iterdir` signals the same. `same-p` compares file identity, so two hard links are the same; it falls back to paths only when one side does not exist. A ZIP archive that cannot be opened signals `path-error` (or `path-not-found`) with `:path` and `:cause`. `mkdir :exist-ok nil` on an existing directory offers `continue` (use it), no longer `overwrite`: `overwrite` always means "replace the target". The `auto-*` handlers decline by returning; a recovery restart outside `with-path-restarts` signals a `control-error`.
 
