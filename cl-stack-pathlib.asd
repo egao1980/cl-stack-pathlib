@@ -122,7 +122,8 @@
                (:file "handler-test")
                (:file "access-test")
                (:file "backend-protocol-test")
-               (:file "lock-mmap-test"))
+               (:file "lock-mmap-test")
+               (:file "lock-family-test"))
   :perform (test-op (o c)
                     ;; A run that finds no tests fails (#141: the ABCL leg ran 0 tests).
                     (let ((no-tests (find-symbol* '#:no-tests-found '#:rove)))
