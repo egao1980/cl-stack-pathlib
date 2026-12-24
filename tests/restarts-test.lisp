@@ -85,3 +85,9 @@
                normpath read-range read-lines content-hash stat file-identity set-mtime))
     (ok (documentation f 'function) (string f)))
   (ng (eq :external (nth-value 1 (find-symbol "DEFINE-PATH-OPERATION" :cl-stack-pathlib)))))
+
+(deftest aliases-keep-docstrings
+  "#141: an alias and the function it names both carry the docstring (ABCL
+dropped it when the alias was made)."
+  (dolist (f '(join joinpath unlink delete-path))
+    (ok (documentation f 'function) (string f))))
