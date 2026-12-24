@@ -177,6 +177,8 @@ An absolute link target must spell the root as the kernel reports it (`/private/
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.23.3:** the Gray-stream names are imported once in the package, per Lisp; the in-memory stream classes and methods use plain names (#123). No behaviour change.
+
 **0.23.2:** the `invoke-*`, `auto-*` and `with-auto-*` restart helpers come from one internal definer, so each has a docstring and the same decline rule (#120). Names unchanged.
 
 **0.23.1:** a compare-and-swap `write-text-beneath` takes the target's mode from the check's own inspection instead of reading it again, and a target that cannot be opened keeps its mode through an lstat by the directory's path only while that path still names the directory the walk holds; otherwise the walk retries (#107).

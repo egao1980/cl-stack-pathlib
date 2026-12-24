@@ -84,16 +84,12 @@ final LF does not start an extra empty line."
 
 #+(or sbcl ecl ccl abcl)
 (progn
-  (defclass %octet-input-stream (#+sbcl sb-gray:fundamental-binary-input-stream
-                                 #+ecl gray:fundamental-binary-input-stream
-                                 #+ccl ccl:fundamental-binary-input-stream
-                                 #+abcl gray-streams:fundamental-binary-input-stream)
+  (defclass %octet-input-stream (fundamental-binary-input-stream)
     ((octets :initarg :octets :reader %octet-input-stream-octets)
      (pos :initform 0 :accessor %octet-input-stream-pos))
     (:documentation "Binary input stream reading the octet vector OCTETS."))
 
-  (defmethod #+sbcl sb-gray:stream-read-byte #+ecl gray:stream-read-byte #+ccl ccl:stream-read-byte #+abcl gray-streams:stream-read-byte
-    ((s %octet-input-stream))
+  (defmethod stream-read-byte ((s %octet-input-stream))
     (let ((octets (%octet-input-stream-octets s))
           (pos (%octet-input-stream-pos s)))
       (if (< pos (length octets))
@@ -113,17 +109,15 @@ after the last one written."
       (+ start n)))
 
   #-ccl
-  (defmethod #+sbcl sb-gray:stream-read-sequence #+ecl gray:stream-read-sequence #+abcl gray-streams:stream-read-sequence
-    ((s %octet-input-stream) sequence &optional (start 0) end)
+  (defmethod stream-read-sequence ((s %octet-input-stream) sequence &optional (start 0) end)
     (%octet-input-stream-fill s sequence start end))
 
   ;; CCL's READ-SEQUENCE on a Gray stream calls STREAM-READ-VECTOR.
   #+ccl
-  (defmethod ccl:stream-read-vector ((s %octet-input-stream) vector start end)
+  (defmethod stream-read-vector ((s %octet-input-stream) vector start end)
     (%octet-input-stream-fill s vector start end))
 
-  (defmethod #+(or sbcl ccl abcl) stream-element-type #+ecl gray:stream-element-type
-    ((s %octet-input-stream))
+  (defmethod stream-element-type ((s %octet-input-stream))
     '(unsigned-byte 8)))
 
 #+(or sbcl ecl ccl abcl)
@@ -143,19 +137,11 @@ after the last one written."
     (declare (ignore abort))
     (shiftf (%output-open-p s) nil))
 
-  (defclass %octet-output-stream (#+ccl %output-state
-                                  #+sbcl sb-gray:fundamental-binary-output-stream
-                                  #+ecl gray:fundamental-binary-output-stream
-                                  #+ccl ccl:fundamental-binary-output-stream
-                                  #+abcl gray-streams:fundamental-binary-output-stream)
+  (defclass %octet-output-stream (#+ccl %output-state fundamental-binary-output-stream)
     ((writer :initarg :writer :reader %output-stream-writer))
     (:documentation "Binary output stream passing each written octet vector to WRITER."))
 
-  (defclass %character-output-stream (#+ccl %output-state
-                                      #+sbcl sb-gray:fundamental-character-output-stream
-                                      #+ecl gray:fundamental-character-output-stream
-                                      #+ccl ccl:fundamental-character-output-stream
-                                      #+abcl gray-streams:fundamental-character-output-stream)
+  (defclass %character-output-stream (#+ccl %output-state fundamental-character-output-stream)
     ((writer :initarg :writer :reader %output-stream-writer))
     (:documentation "Character output stream encoding UTF-8 octets and passing them to WRITER."))
 
@@ -164,9 +150,7 @@ after the last one written."
     (unless (open-stream-p stream)
       (error 'stream-error :stream stream)))
 
-  (defmethod #+sbcl sb-gray:stream-write-byte #+ecl gray:stream-write-byte
-    #+ccl ccl:stream-write-byte #+abcl gray-streams:stream-write-byte
-    ((s %octet-output-stream) byte)
+  (defmethod stream-write-byte ((s %octet-output-stream) byte)
     (funcall (%output-stream-writer s)
              (make-array 1 :element-type '(unsigned-byte 8) :initial-element byte))
     byte)
@@ -178,34 +162,27 @@ after the last one written."
       sequence))
 
   #-ccl
-  (defmethod #+sbcl sb-gray:stream-write-sequence #+ecl gray:stream-write-sequence
-    #+abcl gray-streams:stream-write-sequence
-    ((s %octet-output-stream) sequence &optional (start 0) end)
+  (defmethod stream-write-sequence ((s %octet-output-stream) sequence &optional (start 0) end)
     (%octet-output-write s sequence start end))
 
+  ;; CCL's WRITE-SEQUENCE on a Gray stream calls STREAM-WRITE-VECTOR.
   #+ccl
-  (defmethod ccl:stream-write-vector ((s %octet-output-stream) sequence start end)
+  (defmethod stream-write-vector ((s %octet-output-stream) sequence start end)
     (%octet-output-write s sequence start end))
 
-  (defmethod #+sbcl sb-gray:stream-write-char #+ecl gray:stream-write-char
-    #+ccl ccl:stream-write-char #+abcl gray-streams:stream-write-char
-    ((s %character-output-stream) char)
+  (defmethod stream-write-char ((s %character-output-stream) char)
     (funcall (%output-stream-writer s) (utf8-encode (string char)))
     char)
 
-  (defmethod #+sbcl sb-gray:stream-write-string #+ecl gray:stream-write-string
-    #+ccl ccl:stream-write-string #+abcl gray-streams:stream-write-string
-    ((s %character-output-stream) string &optional (start 0) end)
+  (defmethod stream-write-string ((s %character-output-stream) string &optional (start 0) end)
     (let ((end (or end (length string))))
       (funcall (%output-stream-writer s) (utf8-encode string :start start :end end))
       string))
 
-  (defmethod #+(or sbcl ccl abcl) stream-element-type #+ecl gray:stream-element-type
-    ((s %octet-output-stream))
+  (defmethod stream-element-type ((s %octet-output-stream))
     '(unsigned-byte 8))
 
-  (defmethod #+(or sbcl ccl abcl) stream-element-type #+ecl gray:stream-element-type
-    ((s %character-output-stream))
+  (defmethod stream-element-type ((s %character-output-stream))
     'character))
 
 (defun %make-octet-input-stream (fs pathname octets)

@@ -1,6 +1,33 @@
 (defpackage #:cl-stack-pathlib
   (:nicknames #:stack-pathlib)
   (:use #:cl)
+  #+sbcl
+  (:import-from #:sb-gray
+                #:fundamental-binary-input-stream #:fundamental-binary-output-stream
+                #:fundamental-character-output-stream
+                #:stream-read-byte #:stream-read-sequence #:stream-write-byte
+                #:stream-write-sequence #:stream-write-char #:stream-write-string)
+  #+ecl
+  (:import-from #:gray
+                #:fundamental-binary-input-stream #:fundamental-binary-output-stream
+                #:fundamental-character-output-stream
+                #:stream-read-byte #:stream-read-sequence #:stream-write-byte
+                #:stream-write-sequence #:stream-write-char #:stream-write-string)
+  ;; ECL's Gray STREAM-ELEMENT-TYPE is its own generic, not CL's.
+  #+ecl
+  (:shadowing-import-from #:gray #:stream-element-type)
+  #+ccl
+  (:import-from #:ccl
+                #:fundamental-binary-input-stream #:fundamental-binary-output-stream
+                #:fundamental-character-output-stream
+                #:stream-read-byte #:stream-write-byte #:stream-write-char #:stream-write-string
+                #:stream-read-vector #:stream-write-vector)
+  #+abcl
+  (:import-from #:gray-streams
+                #:fundamental-binary-input-stream #:fundamental-binary-output-stream
+                #:fundamental-character-output-stream
+                #:stream-read-byte #:stream-read-sequence #:stream-write-byte
+                #:stream-write-sequence #:stream-write-char #:stream-write-string)
   (:export
    ;; --- filesystem protocol (Java NIO FileSystem SPI-shaped) ---
    #:filesystem
