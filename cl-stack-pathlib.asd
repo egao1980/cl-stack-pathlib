@@ -118,6 +118,7 @@
                (:file "review-fixes-test")
                (:file "beneath-test")
                (:file "beneath-check-test")
+               (:file "beneath-confinement-test")
                (:file "command-line-test")
                (:file "handler-test")
                (:file "access-test")
