@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.26.0"
+  :version "0.27.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -38,6 +38,7 @@
                (:file "extensions")
                (:file "beneath")
                (:file "local-beneath")
+               (:file "win32-beneath")
                (:file "snapshot")
                (:file "journal")
                (:file "clone")
@@ -118,6 +119,7 @@
                (:file "review-fixes-test")
                (:file "beneath-test")
                (:file "beneath-check-test")
+               (:file "beneath-confinement-test")
                (:file "command-line-test")
                (:file "handler-test")
                (:file "access-test")

@@ -434,4 +434,5 @@
    #:fs-lock-families
    #:file-lock-family-unavailable
    #:file-lock-family-unavailable-family
-   #:file-lock-family-unavailable-available))
+   #:file-lock-family-unavailable-available
+   #:path-escape-reason))

@@ -338,7 +338,8 @@ with an atomic exclusive create specializes it."))
    (mode :initarg :mode :reader file-stat-mode :initform nil
          :documentation "Permission bits (LOGAND st_mode #o7777), or NIL when unknown.")
    (filesystem :initarg :filesystem :reader %file-stat-filesystem)
-   (hash :initform nil :accessor %file-stat-hash-cache))
+   (hash :initform nil :accessor %file-stat-hash-cache)
+   (hasher :initform nil :accessor %file-stat-hasher))
   (:documentation "Result of FS-STAT. FILE-STAT-HASH is computed on first call."))
 
 (defclass grep-match ()

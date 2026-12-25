@@ -4,8 +4,8 @@
 ;;; macOS and Linux (#92); the rule is in beneath.lisp. Every object is
 ;;; reached through directory fds this walk holds: openat with O_NOFOLLOW per
 ;;; segment, a link read with readlinkat and its target walked again from the
-;;; held fds. Elsewhere the local backend uses the logical walk and refuses
-;;; every symlink.
+;;; held fds. SBCL on Windows: win32-beneath.lisp. Elsewhere the local backend
+;;; uses the logical walk and refuses every symlink.
 
 #+(and sbcl unix (or darwin linux))
 (progn
@@ -119,10 +119,10 @@ no fd, below which the walk is lexical. BEFORE: NIL or a function of (name
 resolved) called once the target is fixed, before any deferred directory is
 made (mkdirat, then openat O_NOFOLLOW from the held fds) and before FN. The
 fds are closed when FN returns; FN's values are returned."
+  (%beneath-check-names fs root segments)
   (let ((given (%beneath-join segments)))
-    (flet ((escape (message &rest args)
-             (error 'path-escape :filesystem fs :root root :path given
-                                 :message (apply #'format nil message args))))
+    (flet ((escape (reason message &rest args)
+             (apply #'%beneath-escape fs root segments reason message args)))
       (loop repeat (1+ +beneath-max-links+)
             do (let ((fds '()))
                  (unwind-protect
@@ -154,7 +154,7 @@ fds are closed when FN returns; FN's values are returned."
                                               (let ((p (%beneath-fd-path (cur))))
                                                 (when (and p (not (%beneath-prefix-p
                                                                    root-segs (%beneath-split p))))
-                                                  (escape "~A moved out of the root" (resolved)))))
+                                                  (escape :outside "~A moved out of the root" (resolved)))))
                                             (materialise ()
                                               ;; Shallowest first: (CUR) is always the parent made or held.
                                               (dolist (entry (reverse stack))
@@ -192,8 +192,7 @@ fds are closed when FN returns; FN's values are returned."
                                                 (cond ((and (plusp (length target))
                                                             (char= (char target 0) #\/))
                                                        (unless (%beneath-prefix-p root-segs tsegs)
-                                                         (escape "the link ~A points outside the root"
-                                                                 (resolved seg)))
+                                                         (escape :link "the link ~A points outside the root" (resolved seg)))
                                                        (setf stack '()
                                                              todo (append (nthcdr (length root-segs) tsegs)
                                                                           todo)))
@@ -207,7 +206,7 @@ fds are closed when FN returns; FN's values are returned."
                                            ((string= seg "..")
                                             (if stack
                                                 (pop stack)
-                                                (escape "`..` above the root")))
+                                                (escape :parent "`..` above the root")))
                                            ((pending-p)
                                             ;; Under a missing directory nothing exists: lexical.
                                             (if (and (null todo) (not final-directory))
@@ -426,13 +425,8 @@ write reads an existing target to hash it for compare-and-swap.")
 (defun %beneath-hash-fd (fd)
   "SHA-256 content hash of all octets of FD (closed after)."
   (with-open-stream (s (%beneath-input-stream fd))
-    (let ((state (%sha256-init))
-          (buf (make-array 65536 :element-type '(unsigned-byte 8))))
-      (when *beneath-hash-hook* (funcall *beneath-hash-hook*))
-      (loop for n = (read-sequence buf s)
-            while (plusp n)
-            do (%sha256-update state buf :end n))
-      (%sha256-final state))))
+    (when *beneath-hash-hook* (funcall *beneath-hash-hook*))
+    (%beneath-hash-stream s)))
 
 (defmethod fs-write-atomic-beneath ((fs local-filesystem) root relative bytes
                                     &key expected-hash mode check)
