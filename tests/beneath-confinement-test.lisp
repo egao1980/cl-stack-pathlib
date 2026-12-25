@@ -569,6 +569,105 @@ takes no argument and handles its own errors."
       (ok (member "index" outcomes :test #'equal))
       (ok (not (member 'path-escape outcomes)) (format nil "~S" outcomes)))))
 
+(deftest beneath-windows-changes-during-the-check
+  ;; What the check allowed is what the write reaches, though the tree changes
+  ;; while it runs.
+  (testing "the missing name becomes the short name of a new file"
+    (dolist (args '(() (:expected-hash :absent)))
+      (with-windows-tree (work root)
+        (let ((outcome (apply #'checked-write root "HIDDEN~1.TXT"
+                              (lambda () (write-text (join root "hiddenlongname.txt") "long"))
+                              args)))
+          (if (not (exists-p (join root "HIDDEN~1.TXT")))
+              (skip "8.3 names are off on this volume")
+              (progn
+                (ok (equal '(:alias "HIDDEN~1.TXT") outcome) (format nil "~S" outcome))
+                (ok (equal "long" (read-text (join root "hiddenlongname.txt"))))
+                (ok (member "hiddenlongname.txt" (iterdir-beneath root ".")
+                            :key #'car :test #'string=))))))))
+  (testing "the missing directory becomes the short name of a new one"
+    (with-windows-tree (work root)
+      (let ((outcome (checked-write root "LONGNE~1/x.txt"
+                                    (lambda () (mkdir (join root "LongNewDirectory"))))))
+        (if (not (exists-p (join root "LONGNE~1")))
+            (skip "8.3 names are off on this volume")
+            (progn
+              (ok (equal '(:alias "LONGNE~1/x.txt") outcome) (format nil "~S" outcome))
+              (ok (null (iterdir-beneath root "LongNewDirectory"))))))))
+  (testing "the names appear in another case"
+    (with-windows-tree (work root)
+      (ok (equal '("NewCase/x.txt" "newcase/x.txt" "NewCase/x.txt")
+                 (checked-write root "newcase/x.txt" (lambda () (mkdir (join root "NewCase")))))))
+    (with-windows-tree (work root)
+      (ok (equal '("NewFile" "newfile" "NewFile")
+                 (checked-write root "newfile"
+                                (lambda () (write-text (join root "NewFile") "x")))))))
+  (testing "the directory is renamed"
+    (dolist (to '("root/.git/moved" "outside/moved"))
+      (with-windows-tree (work root)
+        (let ((to (join work to)))
+          (ok (equal '("empty/x.txt" "empty/x.txt")
+                     (checked-write root "empty/x.txt"
+                                    (lambda () (rename-path (join root "empty") to)))))
+          (ok (equal "new" (read-text (join root "empty/x.txt"))))
+          (ok (null (walk-files to)) "nothing is written where it went")))))
+  (testing "the directory is replaced by a junction"
+    (with-windows-tree (work root)
+      (ok (equal '(:link "empty/x.txt")
+                 (checked-write root "empty/x.txt"
+                                (lambda ()
+                                  (rename-path (join root "empty") (join root "old"))
+                                  (mklink "/J" (join root "empty") (join work "outside"))))))
+      (ok (null (walk-files (join root "old"))))
+      (ok (equal '("app.js" "secret.txt") (walk-files (join work "outside"))))))
+  (testing "a junction appears at the target"
+    (with-windows-tree (work root)
+      (ok (equal '(:link "x")
+                 (checked-write root "x"
+                                (lambda () (mklink "/J" (join root "x") (join work "outside"))))))
+      (ok (equal '("app.js" "secret.txt") (walk-files (join work "outside")))))))
+
+(deftest beneath-memory-changes-during-the-check
+  (with-backend (work :memory)
+    (let ((root (make-confinement-tree work)))
+      (ok (equal '(:link "x")
+                 (checked-write root "x"
+                                (lambda ()
+                                  (create-symlink (join root "x") (join work "secret.txt"))))))
+      (ok (equal "outside" (read-text (join work "secret.txt"))))
+      (ok (equal '(:link "dir/x")
+                 (checked-write root "dir/x"
+                                (lambda ()
+                                  (create-symlink (join root "dir") (join work "outside"))))))
+      (ok (not (exists-p (join work "outside/x"))))
+      (testing "a link inside the root: the check sees where it leads"
+        (ok (equal '("assets/new.js" "in/new.js" "assets/new.js")
+                   (checked-write root "in/new.js"
+                                  (lambda ()
+                                    (create-symlink (join root "in") (join root "assets"))))))))))
+
+(deftest beneath-windows-surrogate-pairs
+  ;; Two surrogates are one character to the OS, so also in what comes back.
+  (with-windows-tree (work root)
+    (let ((pair (coerce (list (code-char #xD83D) (code-char #xDE00)) 'string))
+          (one (string (code-char #x1F600))))
+      (ok (equal (list one one) (checked-write root pair (lambda ()))) "a new file")
+      (ok (equal one (nth-value 1 (stat-beneath root pair)))))))
+
+(defun checked-write (root rel change &rest args)
+  "WRITE-TEXT-BENEATH of `new` to REL with a :CHECK that calls CHANGE the first time:
+(outcome . paths the check saw), OUTCOME the resolved path or the REFUSAL."
+  (let* ((seen '())
+         (check (lambda (r)
+                  (push r seen)
+                  (unless (rest seen) (funcall change))))
+         (resolved nil)
+         (refusal (refusal (lambda ()
+                             (setf resolved
+                                   (nth-value 2 (apply #'write-text-beneath root rel "new"
+                                                       :check check args)))))))
+    (cons (or resolved refusal) (reverse seen))))
+
 ;;; --- POSIX: the same names are ordinary ----------------------------------
 
 (deftest-parametrize beneath-posix-names
