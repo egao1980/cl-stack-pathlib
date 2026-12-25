@@ -346,6 +346,19 @@ PATH-ESCAPE for an absolute one, one that holds a NUL, and a pathname with a dri
           do (%sha256-update state buf :end n))
     (%sha256-final state)))
 
+(defgeneric %fs-hash-beneath (fs root relative)
+  (:documentation "Content hash of the regular file RELATIVE reaches beneath ROOT now.")
+  (:method ((fs filesystem) root relative)
+    (multiple-value-bind (pn resolved exists) (%logical-beneath fs root relative)
+      (declare (ignore resolved))
+      (unless exists
+        (error 'path-not-found :filesystem fs :path pn :message "file does not exist"))
+      (%beneath-regular fs pn "hash")
+      (fs-content-hash fs pn)))
+  (:method ((fs local-filesystem) root relative)
+    (with-open-stream (s (values (fs-open-beneath fs root relative)))
+      (%beneath-hash-stream s))))
+
 (defun %beneath-call (root fn)
   (let* ((r (ensure-path root :directory t))
          (fs (path-filesystem r)))
@@ -379,9 +392,7 @@ leads out of it by then."
      (let ((segments (%beneath-segments relative)))
        (multiple-value-bind (stat resolved) (fs-stat-beneath fs r segments)
          (setf (%file-stat-hasher stat)
-               (lambda ()
-                 (with-open-stream (s (values (fs-open-beneath fs r segments)))
-                   (%beneath-hash-stream s))))
+               (lambda () (%fs-hash-beneath fs r segments)))
          (values stat resolved))))))
 
 (defun iterdir-beneath (root relative)
