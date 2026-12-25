@@ -66,6 +66,13 @@ surrogate, which NTFS allows in a name, stays a character."
                           (incf i)))))
       (get-output-stream-string out)))
 
+  (defun %win-canonical (name)
+    "NAME with each surrogate pair as the one character it is on disk."
+    (if (find-if (lambda (c) (<= #xD800 (char-code c) #xDFFF)) name)
+        (let ((units (%win-units name)))
+          (sb-sys:with-pinned-objects (units)
+            (%win-string (sb-sys:vector-sap units) 0 (length units))))
+        name))
   (defun %win-error (status)
     "The Win32 error of the NTSTATUS, or NIL for a success."
     (cond ((< status #x80000000) nil)
@@ -228,13 +235,14 @@ names that are not there are entries with no handle, else PATH-NOT-FOUND. The
 walk starts again when FN throws %WIN-RETRY, or when what it holds was renamed
 meanwhile. The handles are closed when FN returns."
     (%beneath-check-names fs root segments)
-    (let ((walks 0))
+    (let ((walks 0)
+          (names (mapcar #'%win-canonical segments)))
       (loop
         (incf walks)
         (let ((held '()))
           (unwind-protect
                (catch '%win-retry
-                 (return (%win-walk fs root segments fn create
+                 (return (%win-walk fs root names fn create
                                     (lambda (handle) (push handle held) handle)
                                     (< walks +win-max-walks+))))
             (mapc #'%os-close-handle held)))
@@ -425,6 +433,29 @@ that appeared in the place of one starts the walk again."
                  (when (%win-link-p (%win-info fs path handle)) (throw '%win-retry nil))
                  (setf (%win-entry-handle entry) handle))))
 
+  (defun %win-check-settled (fs resolved root dir)
+    "Start the walk again unless the directory handle DIR is still where RESOLVED
+says beneath the handle ROOT, and the last name of RESOLVED is there missing or a
+file with exactly that name: a file made meanwhile may answer to it as an alias."
+    (let* ((names (%beneath-split resolved))
+           (name (car (last names)))
+           (settled nil))
+      (handler-case
+          (setf settled
+                (and (equal (%win-final-names fs resolved dir)
+                            (append (%win-final-names fs resolved root) (butlast names)))
+                     (multiple-value-bind (handle code) (%win-open-in dir name +win-attributes+)
+                       (if (null handle)
+                           (%win-missing-p code)
+                           (unwind-protect
+                                (and (not (logtest (%win-info fs resolved handle)
+                                                   (logior +win-attribute-link+
+                                                           +win-attribute-directory+)))
+                                     (string= name (car (last (%win-final-names fs resolved handle)))))
+                             (%os-close-handle handle))))))
+        ;; gone between two calls
+        (path-error () nil))
+      (unless settled (throw '%win-retry nil))))
   (defun %win-file-hash (fs path dir name)
     "Content hash of the regular file NAME in the directory handle DIR, or NIL when
 it is missing."
@@ -436,12 +467,15 @@ it is missing."
                  (when (%win-directory-p attributes)
                    (error 'path-error :filesystem fs :path path
                                       :message "is a directory; write needs a file")))
+               (unless (equal name (car (last (%win-final-names fs path handle))))
+                 (throw '%win-retry nil))
                (%beneath-hash-stream s)))
             ((%win-missing-p code) nil)
             (t (%win-fail fs path "read" code)))))
 
-  (defun %win-replace (fs path dir name octets)
-    "Write OCTETS to a new file in the directory handle DIR and rename it to NAME."
+  (defun %win-replace (fs path root dir name octets)
+    "Write OCTETS to a new file in the directory handle DIR and rename it to NAME,
+the last name of PATH beneath the handle ROOT, if that is still what it says."
     (let ((tmp (format nil ".~A.~(~8,'0x~).tmp" (subseq name 0 (min 100 (length name)))
                        (%temp-random #x100000000))))
       (multiple-value-bind (handle code)
@@ -454,6 +488,8 @@ it is missing."
                (progn
                  (write-sequence octets s)
                  (finish-output s)
+                 ;; As late as can be: only the rename comes after.
+                 (%win-check-settled fs path root dir)
                  (let ((code (%win-rename handle name)))
                    (when code (%win-fail fs path "rename" code)))
                  (setf done t))
@@ -490,13 +526,15 @@ it is missing."
                 (let ((directories (butlast entries))
                       (pn (fs-join fs root resolved)))
                   (%win-make-directories fs resolved directories (lambda (h) (push h made)))
-                  (let ((dir (%win-entry-handle (car (last directories)))))
+                  (let ((root (%win-entry-handle (first entries)))
+                        (dir (%win-entry-handle (car (last directories)))))
+                    (%win-check-settled fs resolved root dir)
                     (multiple-value-bind (written current)
                         (%cas-write fs pn (namestring pn) expected-hash
                                     (lambda () (%win-file-hash fs resolved dir name))
                                     (lambda (&optional inspected)
                                       (declare (ignore inspected))
-                                      (%win-replace fs resolved dir name octets)))
+                                      (%win-replace fs resolved root dir name octets)))
                       (values (if written (octets-hash octets) current) written resolved))))
              (mapc #'%os-close-handle made))))
        :create t))))

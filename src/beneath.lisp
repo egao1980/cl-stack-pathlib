@@ -79,8 +79,9 @@ beneath ROOT (EXPECTED-HASH, MODE, CONTENT-HASH-MISMATCH and its restarts as
 there). Missing parent directories are made beneath ROOT; a final in-root
 link is written through (the link stays). An existing directory or non-regular
 file is not replaced: PATH-ERROR. CHECK: NIL, or a function of RESOLVED called
-once after the walk has fixed the target (links followed) and before any
-directory or file is made, outside the compare-and-swap lock; its value is
+after the walk has fixed the target (links followed) and before any
+directory or file is made, outside the compare-and-swap lock; once, and again
+only when the path leads to another target by the time it returns. Its value is
 ignored; a non-local exit from it leaves the tree unchanged and its condition
 propagates as is. Every method takes and honours CHECK. → (values hash
 written-p resolved)."))
@@ -289,21 +290,30 @@ for ROOT)."
 
 (defmethod fs-write-atomic-beneath ((fs filesystem) root relative bytes
                                     &key expected-hash mode check)
-  (multiple-value-bind (pn resolved exists pending)
-      (%logical-beneath fs root relative :create (if check :defer t))
-    (when (string= resolved ".")
-      (error 'path-error :filesystem fs :path pn :message "is a directory; write needs a file"))
-    (when exists
-      (%beneath-regular fs pn "write"))
-    ;; The target is fixed and nothing is made yet: the check, not wrapped.
-    (when check
-      (funcall check resolved))
-    (dolist (dir pending)
-      (fs-mkdir fs dir :parents nil :exist-ok t))
-    (multiple-value-bind (p hash written-p)
-        (fs-write-atomic fs pn bytes :expected-hash expected-hash :mode mode)
-      (declare (ignore p))
-      (values hash written-p resolved))))
+  (let ((checked nil))                  ; the last RESOLVED the check returned on
+    (loop repeat (1+ +beneath-max-links+)
+          do (multiple-value-bind (pn resolved exists pending)
+                 (%logical-beneath fs root relative :create (if check :defer t))
+               (when (string= resolved ".")
+                 (error 'path-error :filesystem fs :path pn
+                                    :message "is a directory; write needs a file"))
+               (when exists
+                 (%beneath-regular fs pn "write"))
+               (cond ((and check (not (equal resolved checked)))
+                      ;; The target is fixed and nothing is made yet: the check,
+                      ;; not wrapped. It may take its time, so walk again after it.
+                      (funcall check resolved)
+                      (setf checked resolved))
+                     (t
+                      (dolist (dir pending)
+                        (fs-mkdir fs dir :parents nil :exist-ok t))
+                      (return-from fs-write-atomic-beneath
+                        (multiple-value-bind (p hash written-p)
+                            (fs-write-atomic fs pn bytes :expected-hash expected-hash :mode mode)
+                          (declare (ignore p))
+                          (values hash written-p resolved)))))))
+    (error 'path-error :filesystem fs :path (%beneath-join relative)
+                       :message "the path kept changing under the walk")))
 
 (defun %beneath-c-name (name)
   "NAME, a segment or path string bound for the OS; signals PATH-ESCAPE if it
@@ -382,9 +392,10 @@ entries resolved)."
 (defun write-bytes-beneath (root relative bytes &key expected-hash mode check)
   "Atomic write of BYTES to RELATIVE beneath ROOT, compare-and-swap on
 EXPECTED-HASH; see FS-WRITE-ATOMIC-BENEATH. CHECK: NIL or a function of the
-resolved root-relative string, called once after the walk fixed the target and
-before anything is made or written; a non-local exit from it (a refusal)
-leaves the tree unchanged. → (values hash written-p resolved)."
+resolved root-relative string, called after the walk fixed the target and
+before anything is made or written (again only if the target changed meanwhile);
+a non-local exit from it (a refusal) leaves the tree unchanged.
+→ (values hash written-p resolved)."
   (%beneath-call root (lambda (fs r)
                         (fs-write-atomic-beneath fs r (%beneath-segments relative) bytes
                                                  :expected-hash expected-hash :mode mode

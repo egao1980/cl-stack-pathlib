@@ -154,9 +154,10 @@ Read, write, list and stat a path under a root so that no symlink and no `..` ta
 
 - `relative` is walked one segment at a time. `..` may not climb above the root. A symlink is followed only when its target stays under the root, and on Windows not at all. Otherwise `path-escape` (a `path-error`; `path-escape-root`, `path-escape-reason`).
 - A name that could mean something other than one entry of its directory is refused, never repaired: see the table below.
-- The last value is the root-relative path of what was reached, `/` separated. On Windows (SBCL) it has the names as they are on disk: `"ASSETS/App.js"` answers `"assets/app.js"`, so comparing it with an allowed path is `string=`.- Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
+- The last value is the root-relative path of what was reached, `/` separated. On Windows (SBCL) it has the names as they are on disk: `"ASSETS/App.js"` answers `"assets/app.js"`, so comparing it with an allowed path is `string=`.
+- Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
 - Writes are atomic and compare-and-swap like `write-bytes :atomic t` (`content-hash-mismatch`, restarts `overwrite` / `use-current`). Missing parents are made. A final in-root link is written through.
-- `:check fn` on `write-*-beneath` / `fs-write-atomic-beneath`: `fn` gets the resolved root-relative path once the walk has fixed the target, before any directory or file is made and outside the compare-and-swap lock. Signal (or exit non-locally) to refuse: the tree is unchanged. A permission check here sees the file the write will reach.
+- `:check fn` on `write-*-beneath` / `fs-write-atomic-beneath`: `fn` gets the resolved root-relative path once the walk has fixed the target, before any directory or file is made and outside the compare-and-swap lock. Signal (or exit non-locally) to refuse: the tree is unchanged. A permission check here sees the file the write will reach: when the path leads elsewhere by the time `fn` returns, it is called again with the new path. (macOS and Linux: not when the directory itself was renamed meanwhile; the write follows it.) A refusal for `content-hash-mismatch` comes later and leaves the parent directories it made.
 
 What `relative` may hold. The names are checked before any system call:
 
@@ -174,13 +175,14 @@ What `relative` may hold. The names are checked before any system call:
 | a symlink or junction | `:link` | refused, wherever it leads (any reparse point, so an online-only cloud file too) | followed inside the root, refused out of it | followed inside, refused outside |
 | an 8.3 short name (`LONGFI~1.HTM`) | `:alias` | refused | plain | plain |
 | another case (`INDEX.HTML`) | | reaches the entry, the result has its real name | as the volume does; the result has the name given | another name |
-| a directory moved out of the root meanwhile | `:outside` | refused | refused | |
+| a directory found out of the root at the end of the walk | `:outside` | refused | refused | |
 
 A `path` object made from `"assets\\app.js"` on Windows has two segments and is fine; the string is not. A drive, UNC (`\\server\share`), `\\?\` or `\\.\` path is refused for its first `\`, `/` or `:`, so no server or device is contacted.
 
-| Where | Guarantee ||-------|-----------|
+| Where | Guarantee |
+|-------|-----------|
 | SBCL, macOS and Linux (local) | Race-free: `openat` + `O_NOFOLLOW` per segment from held directory fds, links read with `readlinkat`, the last directory's path checked (`F_GETPATH`, `/proc/self/fd`), temp file + `renameat` in that directory. Not covered: a directory moved out of the root by another process while the walk holds it. |
-| SBCL, Windows (local) | Race-free in the same way: each segment is opened by `NtCreateFile` in the held handle of its directory, a link as itself; the last handle's final path is compared with the root's; the object read, listed or described is the one checked, and a temp file is renamed by handle in the held directory. Not covered: a directory moved out of the root while the walk holds it. |
+| SBCL, Windows (local) | Race-free in the same way: each segment is opened by `NtCreateFile` in the held handle of its directory, a link as itself; the last handle's final path is compared with the root's; the object read, listed or described is the one checked, and a temp file is renamed by handle in the held directory. A write compares the names on disk again just before that rename. Not covered: a directory moved, or an 8.3 alias made, between that comparison and the rename, and a directory moved out of the root after a read has reached it. |
 | Other Lisps (local) | Every symlink on the path is refused, then the plain path call runs (still check-then-use). |
 | Memory, zip | The same rule by path, in-image. |
 
