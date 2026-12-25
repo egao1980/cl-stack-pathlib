@@ -298,7 +298,7 @@ privilege."
      ("index.htm?" :character) ("*" :character) ("index.html<" :character)
      (">x" :character) ("a|b" :character) ("a\"b" :character)
      ;; above the root
-     ("../secret.txt" :parent) ("assets/../../secret.txt" :parent) (".." :parent))
+     ("../secret.txt" :parent) ("../root-evil/secret.txt" :parent) ("assets/../../secret.txt" :parent) (".." :parent))
   (with-windows-tree (work root)
     (check-refused work root rel reason (append (read-ops) (write-ops)))))
 
@@ -331,7 +331,10 @@ privilege."
         (guard-test-folder (native p))
         (loop for (name . op) in ops
               do (ok (eql :absolute (refusal (lambda () (funcall op root (as-posix p)))))
-                     (format nil "~A ~A" name (as-posix p))))))))
+                     (format nil "~A ~A" name (as-posix p)))))
+      (testing "a pathname relative to a drive"
+        (loop for (name . op) in ops
+              do (ok (eql :colon (refusal (lambda () (funcall op root (pathname "C:index.html"))))) name))))))
 
 (deftest beneath-windows-short-names
   ;; NTFS gives longfilename.html the second name LONGFI~1.HTM: no entry of the
@@ -454,6 +457,11 @@ privilege."
     (testing "what is missing or of the wrong kind"
       (ok (signals (stat-beneath root "nope") 'path-not-found))
       (ok (signals (stat-beneath root "nope/x") 'path-not-found))
+      (let ((long (make-string 256 :initial-element #\x))) ; one more than a name may have
+        (ok (signals (stat-beneath root long) 'path-not-found))
+        (ok (signals (write-text-beneath root long "x") 'path-error))
+        (ok (signals (write-text-beneath root (format nil "new-~A/~A/x" "dir" long) "x") 'path-error))
+        (ok (not (exists-p (join root "new-dir"))) "no directory is made for it"))
       (ok (signals (read-bytes-beneath root "nope") 'path-not-found))
       (ok (signals (iterdir-beneath root "nope") 'path-not-found))
       (ok (signals (stat-beneath root "index.html/x") 'path-error))

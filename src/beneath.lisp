@@ -1,11 +1,14 @@
 (in-package #:cl-stack-pathlib)
 
-;;; Operations beneath a root (#92): open, read, write, list and stat a path
-;;; RELATIVE under ROOT such that no symlink and no `..` takes the operation
-;;; out of ROOT, with no gap between the check and the use.
+;;; Operations beneath a root (#92, #157): open, read, write, list and stat a
+;;; path RELATIVE under ROOT such that nothing in it takes the operation out of
+;;; ROOT, with no gap between the check and the use.
 ;;;
 ;;; Rule, on every backend: RELATIVE (a string with / separators, or a
-;;; relative PATH) is resolved one segment at a time from ROOT. `.` is
+;;; relative PATH) is resolved one segment at a time from ROOT. A segment that
+;;; could mean anything but one entry of its directory is refused, never
+;;; repaired, before any system call (%BENEATH-NAME-REFUSAL; on Windows also a
+;;; drive, a stream, a device, a last dot or space). `.` is
 ;;; skipped; `..` goes back one resolved segment and signals PATH-ESCAPE above
 ;;; ROOT. A symlink is followed only when its target (absolute, or relative
 ;;; to the link's directory) stays under ROOT, else PATH-ESCAPE. More than 40
@@ -23,7 +26,11 @@
 ;;; Not covered: a directory already opened by the walk and moved out of ROOT
 ;;; by another process before the last openat.
 ;;;
-;;; Local backend elsewhere (other Lisps, Windows): every symlink on the path
+;;; Local backend, SBCL on Windows: the same walk with NtCreateFile
+;;; (win32-beneath.lisp); every link is refused, and RESOLVED has the names on
+;;; disk.
+;;;
+;;; Local backend on other Lisps: every symlink on the path
 ;;; is refused (PATH-ESCAPE), then the plain path operation runs. That is
 ;;; still check-then-use: a link created in between is not seen.
 ;;;
@@ -31,12 +38,19 @@
 
 (define-condition path-escape (path-error)
   ((root :initarg :root :reader path-escape-root :initform nil
-         :documentation "The root the operation was confined to."))
-  (:documentation "An operation beneath ROOT would leave it: `..` above ROOT,
-a symlink whose target is outside ROOT, or (on a local backend with no
-race-free walk) any symlink. PATH is the root-relative path given.")
+         :documentation "The root the operation was confined to.")
+   (reason :initarg :reason :reader path-escape-reason :initform nil
+           :documentation "What was refused, a keyword: :ABSOLUTE a leading `/`;
+:PARENT `..` above ROOT; :NUL; :SEPARATOR a `\\` (or, in a segment, a `/`);
+:COLON a drive or stream; :TRAILING a last dot or space; :DEVICE a device name;
+:CHARACTER one no Windows name holds; :LINK a link out of ROOT, or any link
+where links are refused; :ALIAS not the entry's own name (8.3); :OUTSIDE moved
+out of ROOT meanwhile."))
+  (:documentation "A path is refused beneath ROOT: it leaves it, or its name does not
+mean one entry under it (see PATH-ESCAPE-REASON). PATH is the root-relative path
+given.")
   (:report (lambda (c s)
-             (format s "~S leaves the root ~S~@[: ~A~]"
+             (format s "~S is refused beneath the root ~S~@[: ~A~]"
                      (path-error-path c) (path-escape-root c) (path-error-message c)))))
 
 ;;; --- protocol ---------------------------------------------------------------
@@ -85,15 +99,61 @@ written-p resolved)."))
   (remove-if (lambda (s) (or (zerop (length s)) (string= s ".")))
              (uiop:split-string posix :separator "/")))
 
-(defun %beneath-escape (fs root segments message &rest args)
+(defun %beneath-escape (fs root segments reason message &rest args)
   (error 'path-escape :filesystem fs :root root :path (%beneath-join segments)
-                      :message (apply #'format nil message args)))
+                      :reason reason :message (apply #'format nil message args)))
+
+(defgeneric %beneath-name-rule (fs)
+  (:documentation "Which names FS refuses beneath a root. :LOGICAL: the paths of
+FS go through FS-PARSE, to which `\\` and a drive letter mean something. :WINDOWS:
+what Win32 reads as something other than a name. :POSIX: any octets but `/`.")
+  (:method ((fs filesystem)) :logical)
+  (:method ((fs local-filesystem))
+    (cond ((uiop:os-windows-p) :windows)
+          (t #+(and sbcl unix (or darwin linux)) :posix
+             #-(and sbcl unix (or darwin linux)) :logical))))
+
+(defun %windows-device-name-p (name)
+  "True when Win32 takes NAME for a device, in whatever directory: the part before
+the first dot decides, trailing spaces apart."
+  (let ((stem (string-right-trim " " (subseq name 0 (position #\. name)))))
+    (or (member stem '("CON" "PRN" "AUX" "NUL" "CONIN$" "CONOUT$") :test #'string-equal)
+        (and (= (length stem) 4)
+             (member (subseq stem 0 3) '("COM" "LPT") :test #'string-equal)
+             (or (char<= #\1 (char stem 3) #\9)
+                 ;; superscript 1, 2 and 3 count as digits there
+                 (member (char-code (char stem 3)) '(#xB9 #xB2 #xB3)))))))
+
+(defun %beneath-name-refusal (rule name)
+  "Why the segment NAME is refused under RULE: (values reason message), or NIL."
+  (cond ((find (code-char 0) name) (values :nul "a NUL in a path beneath a root"))
+        ((find #\/ name) (values :separator "a `/` inside a segment"))
+        ((eq rule :posix) nil)
+        ((find #\\ name) (values :separator "`\\` is a separator, not part of a name"))
+        ((eq rule :logical)
+         (when (%drive-letter-component-p name) (values :colon "a drive")))
+        ((find #\: name) (values :colon "`:` names a drive or a stream"))
+        ((find-if (lambda (c) (or (< (char-code c) 32) (find c "*?\"<>|"))) name)
+         (values :character "a character no Windows name holds"))
+        ((member name '("" "." "..") :test #'string=) nil)
+        ((%windows-device-name-p name) (values :device "a Windows device name"))
+        ((find (char name (1- (length name))) ". ")
+         (values :trailing "Windows drops a last dot or space"))))
+
+(defun %beneath-check-names (fs root segments &optional (given segments))
+  "Signal PATH-ESCAPE for the first of SEGMENTS that is no plain name to FS. Every
+walk starts here, before any system call. GIVEN: the path to report."
+  (let ((rule (%beneath-name-rule fs)))
+    (dolist (seg segments)
+      (multiple-value-bind (reason message) (%beneath-name-refusal rule seg)
+        (when reason
+          (%beneath-escape fs root given reason "~S: ~A" seg message))))))
 
 (defgeneric fs-beneath-refuses-links-p (fs)
-  (:documentation "True when FS has no race-free walk for the *-BENEATH operations, so
-they refuse every symlink. Default NIL: links are followed while they stay
-under the root. The local backend answers T on Lisps other than SBCL on macOS
-/ Linux, and on Windows.")
+  (:documentation "True when the *-BENEATH operations on FS refuse every link instead
+of following it. Default NIL: links are followed while they stay under the root.
+The local backend answers T on Windows, and on Lisps other than SBCL on macOS /
+Linux.")
   (:method ((fs filesystem)) nil)
   (:method ((fs local-filesystem))
     #+(and sbcl unix (or darwin linux)) nil
@@ -106,10 +166,11 @@ in PENDING, the directory pathnames to make, parents first (nothing exists
 under a missing directory, so the rest of that walk is lexical). → (values
 pathname resolved exists-p pending), RESOLVED the root-relative string (\".\"
 for ROOT)."
-  (mapc #'%beneath-c-name segments)
+  (%beneath-check-names fs root segments)
   (let* ((real (fs-resolve fs root :strict t))
          (root-segs (%beneath-split (as-posix (%wrap fs real))))
          (refuse (fs-beneath-refuses-links-p fs))
+         (short-names (eq :windows (%beneath-name-rule fs)))
          (stack '())
          (pending '())                  ; (depth . directory pathname), deepest first
          (todo (copy-list segments))
@@ -131,14 +192,13 @@ for ROOT)."
                  (progn
                    (pop stack)
                    (setf pending (remove-if (lambda (p) (> (car p) (length stack))) pending)))
-                 (%beneath-escape fs root segments "`..` above the root")))
+                 (%beneath-escape fs root segments :parent "`..` above the root")))
             (t
              (let ((cand (at (reverse (cons seg stack)))))
                (cond
                  ((fs-symlink-p fs cand)
                   (when refuse
-                    (%beneath-escape fs root segments
-                                     "~A is a symlink; symlinks are refused where no race-free walk exists"
+                    (%beneath-escape fs root segments :link "~A is a link; links are refused here"
                                      (%beneath-join (reverse (cons seg stack)))))
                   (when (> (incf links) +beneath-max-links+)
                     (error 'symlink-loop :filesystem fs :path cand
@@ -149,12 +209,21 @@ for ROOT)."
                         (let ((n (length root-segs)))
                           (unless (and (>= (length tsegs) n)
                                        (every #'string= root-segs tsegs))
-                            (%beneath-escape fs root segments "the link ~A points outside the root"
+                            (%beneath-escape fs root segments :link "the link ~A points outside the root"
                                              (%beneath-join (reverse (cons seg stack)))))
-                          (setf stack '()
-                                pending '()
-                                todo (append (nthcdr n tsegs) todo)))
-                        (setf todo (append tsegs todo)))))
+                          (progn
+                            (%beneath-check-names fs root (nthcdr n tsegs) segments)
+                            (setf stack '()
+                                  pending '()
+                                  todo (append (nthcdr n tsegs) todo))))
+                        (progn
+                          (%beneath-check-names fs root tsegs segments)
+                          (setf todo (append tsegs todo))))))
+                 ((and short-names (find #\~ seg) (fs-exists-p fs cand)
+                       (notany (lambda (child)
+                                 (string-equal seg (car (last (%beneath-split (as-posix (%wrap fs child)))))))
+                               (fs-iterdir fs (at (reverse stack)))))
+                  (%beneath-escape fs root segments :alias "~A is not the name of an entry" seg))
                  ((null todo)
                   (push seg stack)
                   (let ((segs (reverse stack)))
@@ -209,11 +278,14 @@ for ROOT)."
       (error 'path-not-found :filesystem fs :path pn :message "directory does not exist"))
     (unless (fs-directory-p fs pn)
       (error 'path-error :filesystem fs :path pn :message "not a directory"))
-    (values (mapcar (lambda (child)
-                      (cons (car (last (%beneath-split (as-posix (%wrap fs child)))))
-                            (%beneath-kind fs child)))
-                    (fs-iterdir fs pn))
-            resolved)))
+    ;; An archive may hold `..` or one name twice.
+    (let ((seen (make-hash-table :test 'equal)))
+      (values (loop for child in (fs-iterdir fs pn)
+                    for name = (car (last (%beneath-split (as-posix (%wrap fs child)))))
+                    unless (or (null name) (string= name "..") (gethash name seen))
+                      collect (cons name (%beneath-kind fs child))
+                      and do (setf (gethash name seen) t))
+              resolved))))
 
 (defmethod fs-write-atomic-beneath ((fs filesystem) root relative bytes
                                     &key expected-hash mode check)
@@ -238,17 +310,31 @@ for ROOT)."
 holds a NUL, which a C string would end at (#102): the name checked here must
 be the name the OS sees."
   (when (find (code-char 0) name)
-    (error 'path-escape :path name :message "a NUL in a path beneath a root"))
+    (error 'path-escape :path name :reason :nul :message "a NUL in a path beneath a root"))
   name)
 
 (defun %beneath-segments (relative)
   "RELATIVE (a string, or a relative PATH or pathname) → its segment strings.
-An absolute RELATIVE, or one holding a NUL, signals PATH-ESCAPE."
+PATH-ESCAPE for an absolute one, one that holds a NUL, and a pathname with a drive."
   (let ((posix (%beneath-c-name (%designator-posix relative))))
-    (when (and (plusp (length posix)) (char= (char posix 0) #\/))
-      (error 'path-escape :path posix :message "an absolute path is not beneath a root"))
+    (flet ((refuse (reason message)
+             (error 'path-escape :path posix :reason reason :message message)))
+      (when (and (plusp (length posix)) (char= (char posix 0) #\/))
+        (refuse :absolute "an absolute path is not beneath a root"))
+      ;; #P"C:x" is relative to the current directory of a drive.
+      (when (and (pathnamep relative) (stringp (pathname-device relative)))
+        (refuse :colon "a drive is not beneath a root")))
     (remove-if (lambda (s) (or (zerop (length s)) (string= s ".")))
                (uiop:split-string posix :separator "/"))))
+
+(defun %beneath-hash-stream (stream)
+  "SHA-256 content hash of the octets left in STREAM."
+  (let ((state (%sha256-init))
+        (buf (make-array 65536 :element-type '(unsigned-byte 8))))
+    (loop for n = (read-sequence buf stream)
+          while (plusp n)
+          do (%sha256-update state buf :end n))
+    (%sha256-final state)))
 
 (defun %beneath-call (root fn)
   (let* ((r (ensure-path root :directory t))
@@ -274,8 +360,19 @@ FS-OPEN-BENEATH. → (values stream resolved)."
       (close s))))
 
 (defun stat-beneath (root relative)
-  "FILE-STAT of what RELATIVE reaches beneath ROOT. → (values file-stat resolved)."
-  (%beneath-call root (lambda (fs r) (fs-stat-beneath fs r (%beneath-segments relative)))))
+  "FILE-STAT of what RELATIVE reaches beneath ROOT. → (values file-stat resolved).
+Its FILE-STAT-HASH reads the file beneath ROOT too: PATH-ESCAPE when RELATIVE
+leads out of it by then."
+  (%beneath-call
+   root
+   (lambda (fs r)
+     (let ((segments (%beneath-segments relative)))
+       (multiple-value-bind (stat resolved) (fs-stat-beneath fs r segments)
+         (setf (%file-stat-hasher stat)
+               (lambda ()
+                 (with-open-stream (s (values (fs-open-beneath fs r segments)))
+                   (%beneath-hash-stream s))))
+         (values stat resolved))))))
 
 (defun iterdir-beneath (root relative)
   "Entries (name . kind) of the directory RELATIVE beneath ROOT. → (values

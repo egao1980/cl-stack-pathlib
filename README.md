@@ -152,16 +152,36 @@ Read, write, list and stat a path under a root so that no symlink and no `..` ta
 (open-beneath root "big.log")                 ; => octet input stream, "big.log"
 ```
 
-- `relative` is walked one segment at a time. `..` may not climb above the root. A symlink is followed only when its target stays under the root. Otherwise `path-escape` (a `path-error`; `path-escape-root`).
-- The last value is the root-relative path of what was reached.
-- Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
+- `relative` is walked one segment at a time. `..` may not climb above the root. A symlink is followed only when its target stays under the root, and on Windows not at all. Otherwise `path-escape` (a `path-error`; `path-escape-root`, `path-escape-reason`).
+- A name that could mean something other than one entry of its directory is refused, never repaired: see the table below.
+- The last value is the root-relative path of what was reached, `/` separated. On Windows (SBCL) it has the names as they are on disk: `"ASSETS/App.js"` answers `"assets/app.js"`, so comparing it with an allowed path is `string=`.- Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
 - Writes are atomic and compare-and-swap like `write-bytes :atomic t` (`content-hash-mismatch`, restarts `overwrite` / `use-current`). Missing parents are made. A final in-root link is written through.
 - `:check fn` on `write-*-beneath` / `fs-write-atomic-beneath`: `fn` gets the resolved root-relative path once the walk has fixed the target, before any directory or file is made and outside the compare-and-swap lock. Signal (or exit non-locally) to refuse: the tree is unchanged. A permission check here sees the file the write will reach.
 
-| Where | Guarantee |
-|-------|-----------|
+What `relative` may hold. The names are checked before any system call:
+
+| In `relative` | `path-escape-reason` | Local, Windows | Local, macOS and Linux (SBCL) | Memory, zip, other Lisps on POSIX |
+|---------------|----------------------|----------------|-------------------------------|-----------------------------------|
+| `.`, an empty segment, a last `/` | | skipped | skipped | skipped |
+| `..` | `:parent` above the root | goes back one resolved segment | the same; after a link, from its target | the same |
+| a leading `/`, an absolute `path` | `:absolute` | refused | refused | refused |
+| NUL | `:nul` | refused | refused | refused |
+| `\` | `:separator` | refused | a plain character | refused |
+| `:` (`C:`, `file:stream`, `file::$DATA`) | `:colon` | refused | a plain character | a segment `C:` is refused |
+| a last dot or space (`a.txt.`, `...`, `.. `) | `:trailing` | refused | plain | plain |
+| `CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1`-`COM9`, `LPT1`-`LPT9` (also with `¹²³`), any case, with or without an extension | `:device` | refused | plain | plain |
+| characters 1 to 31, `* ? " < > \|` | `:character` | refused | plain | plain |
+| a symlink or junction | `:link` | refused, wherever it leads (any reparse point, so an online-only cloud file too) | followed inside the root, refused out of it | followed inside, refused outside |
+| an 8.3 short name (`LONGFI~1.HTM`) | `:alias` | refused | plain | plain |
+| another case (`INDEX.HTML`) | | reaches the entry, the result has its real name | as the volume does; the result has the name given | another name |
+| a directory moved out of the root meanwhile | `:outside` | refused | refused | |
+
+A `path` object made from `"assets\\app.js"` on Windows has two segments and is fine; the string is not. A drive, UNC (`\\server\share`), `\\?\` or `\\.\` path is refused for its first `\`, `/` or `:`, so no server or device is contacted.
+
+| Where | Guarantee ||-------|-----------|
 | SBCL, macOS and Linux (local) | Race-free: `openat` + `O_NOFOLLOW` per segment from held directory fds, links read with `readlinkat`, the last directory's path checked (`F_GETPATH`, `/proc/self/fd`), temp file + `renameat` in that directory. Not covered: a directory moved out of the root by another process while the walk holds it. |
-| Other Lisps, Windows (local) | Every symlink on the path is refused, then the plain path call runs (still check-then-use). |
+| SBCL, Windows (local) | Race-free in the same way: each segment is opened by `NtCreateFile` in the held handle of its directory, a link as itself; the last handle's final path is compared with the root's; the object read, listed or described is the one checked, and a temp file is renamed by handle in the held directory. Not covered: a directory moved out of the root while the walk holds it. |
+| Other Lisps (local) | Every symlink on the path is refused, then the plain path call runs (still check-then-use). |
 | Memory, zip | The same rule by path, in-image. |
 
 An absolute link target must spell the root as the kernel reports it (`/private/var/...` on macOS, not `/var/...`); other spellings are refused. A hard link to a file outside the root is not detected; a write replaces the name and leaves the other link alone.
@@ -236,6 +256,14 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.27.0:** the operations beneath a root confine to it on Windows, and in the memory backend (#157). Before, a `\`, a drive letter or a swapped directory took a read or a write out of the root, and `INDEX.HTML`, `index.html.`, `index.html::$DATA` or `LONGFI~1.HTM` reached `index.html` or its like under a name no check would know. What changes for a caller:
+- New reader `path-escape-reason`. The report of `path-escape` says "is refused beneath the root".
+- On Windows the names in the table under "Beneath a root" are refused with `path-escape`. A `\` as separator in a string is one of them: use `/`, or pass a `path`. Device names, `*` and `?` were `path-not-found`.
+- On Windows the resolved path, what `:check` gets and `file-stat-path` have the names on disk, and a write over an existing file keeps its name.
+- In the memory and zip backends a segment with a `\`, or a drive letter with its colon, is refused.
+- On Windows the operations no longer go through `fs-open` or `fs-write-atomic` of a subclass of `local-filesystem`, as on macOS and Linux.
+- `file-stat-hash` of a `stat-beneath` result reads the file beneath the root; `iterdir-beneath` lists each name once and never `..` (a zip may hold both).
 
 **0.24.1:** st_mode file types are named constants with one `%mode-kind` reader in the local backend (part of #119). Behaviour unchanged.
 

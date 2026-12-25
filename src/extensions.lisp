@@ -10,13 +10,15 @@
 
 (defun file-stat-hash (stat)
   "Content digest (OCTETS-HASH format) of a :FILE stat, computed through
-FS-CONTENT-HASH on the first call (not by FS-STAT) and cached; NIL for other
-kinds."
+FS-CONTENT-HASH on the first call (not by FS-STAT; a STAT-BENEATH stat reads the
+file beneath its root) and cached; NIL for other kinds."
   (check-type stat file-stat)
   (when (eq (file-stat-kind stat) :file)
     (or (%file-stat-hash-cache stat)
         (setf (%file-stat-hash-cache stat)
-              (fs-content-hash (%file-stat-filesystem stat) (file-stat-path stat))))))
+              (if (%file-stat-hasher stat)
+                  (funcall (%file-stat-hasher stat))
+                  (fs-content-hash (%file-stat-filesystem stat) (file-stat-path stat)))))))
 
 (defmethod print-object ((m grep-match) stream)
   (print-unreadable-object (m stream :type t)
