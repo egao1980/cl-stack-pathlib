@@ -62,7 +62,14 @@
 POSIX path shape; a backend with other syntax specializes it."))
 (defgeneric fs-name (fs pathname)
   (:documentation "Final component of PATHNAME as a string (no filesystem access)."))
-(defgeneric fs-absolute (fs pathname &key defaults))
+(defgeneric fs-absolute (fs pathname &key defaults)
+  (:documentation "PATHNAME, or when FS-ABSOLUTE-P is false of it, what it names from
+DEFAULTS, a directory (default: the working directory)."))
+
+(defgeneric fs-absolute-p (fs pathname)
+  (:documentation "True when PATHNAME names one place whatever the working directory
+is. On the local filesystem of Windows that takes a drive or a host (#158).")
+  (:method (fs pathname) (uiop:absolute-pathname-p (fs-parse fs pathname))))
 (defgeneric fs-resolve (fs pathname &key strict))
 (defgeneric fs-normpath (fs pathname)
   (:documentation "PATHNAME with `.` and `..` collapsed lexically (no filesystem

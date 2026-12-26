@@ -46,6 +46,7 @@
    #:fs-parent
    #:fs-name
    #:fs-absolute
+   #:fs-absolute-p
    #:fs-resolve
    #:fs-normpath
    #:fs-expanduser

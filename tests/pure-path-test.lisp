@@ -1,5 +1,15 @@
 (in-package #:cl-stack-pathlib/tests)
 
+(deftest names-with-a-semicolon-or-colon
+  ;; #167: CCL quotes them in a component.
+  (let ((p (ensure-path "/d;1/x;y=1.a;b")))
+    (ok (equal "/d;1/x;y=1.a;b" (as-posix p)))
+    (ok (equal '("/" "d;1" "x;y=1.a;b") (components p)))
+    (ok (equal "x;y=1" (base p)))
+    (ok (equal "a;b" (extension p)))
+    (ok (equal "/d;1/z;y.a;b" (as-posix (with-base p "z;y")))))
+  (ok (equal "a:b" (name (ensure-path "/tmp/a:b")))))
+
 ;;; Structural / pure-path cases (inspired by pathlib PurePath tests).
 
 (deftest join-empty-and-multi
@@ -30,7 +40,7 @@
 
 (deftest from-list-and-components
   (let ((p (from-list '("foo" "bar" "baz.txt") :absolute t)))
-    (ok (absolute-p p))
+    (ok (eq (uiop:os-unix-p) (absolute-p p)) "it has no drive")
     (ok (equal (parts p) '("foo" "bar" "baz.txt")))
     (ok (equal (components p) '("/" "foo" "bar" "baz.txt"))))
   (let ((p (from-list '("rel" "x"))))
@@ -95,11 +105,11 @@
 
 (deftest root-empty-absolute-relative
   (ok (root-p (path "/" :directory t)))
-  (ok (absolute-p "/abs/x"))
+  (ok (eq (uiop:os-unix-p) (absolute-p "/abs/x")) "it has no drive")
   (ok (relative-p "rel/x"))
   (ok (directory-pathname-p (path "/tmp/" :directory t)))
   (ng (directory-pathname-p (path "/tmp/file")))
-  (ok (absolute-p (path "/")))
+  (ok (absolute-p (path "/" :filesystem (make-memory-filesystem))))
   (ng (absolute-p (path "a/b")))
   (ok (relative-p (path "a/b"))))
 

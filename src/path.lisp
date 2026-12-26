@@ -17,6 +17,10 @@ parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
       #-ecl :unspecific #+ecl nil
       device))
 
+(defun %pathname-drive-p (pathname)
+  "True when PATHNAME has a drive or, on Windows, a host."
+  (not (member (pathname-device pathname) '(nil :unspecific))))
+
 (defun %canonical-pathname (pathname)
   "PATHNAME with its device in canonical form (%CANONICAL-DEVICE) and version
 :NEWEST as NIL (ECL's #p\"/a\" has :NEWEST, a parsed string NIL)."
@@ -39,6 +43,22 @@ parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
                             :version canonical-version
                             :defaults pathname)))))
 
+(defun %plain-name (string)
+  "STRING, a pathname component or a namestring, without CCL's quoting: CCL
+keeps `;` and `:` in a component as `\\;` and `\\:` (#167). Other Lisps: STRING."
+  #+ccl
+  (if (and (stringp string) (find #\\ string))
+      (with-output-to-string (out)
+        (loop with quoted = nil
+              for c across string
+              do (if (and (char= c #\\) (not quoted))
+                     (setf quoted t)
+                     (progn (write-char c out)
+                       (setf quoted nil)))))
+      string)
+  #-ccl
+  string)
+
 (defun make-path (pathname &key (filesystem *filesystem*))
   (check-type filesystem filesystem)
   (make-instance 'path
@@ -47,7 +67,7 @@ parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
                             (uiop:ensure-pathname pathname :want-pathname t))))
 
 (defmethod print-object ((p path) stream)
-  (let ((s (ignore-errors (uiop:unix-namestring (path-pathname p)))))
+  (let ((s (ignore-errors (%plain-name (uiop:unix-namestring (path-pathname p))))))
     (if *print-readably*
         (format stream "#.~S"
                 `(make-path ,(path-pathname p)
@@ -114,8 +134,8 @@ parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
   "Last name of PN: name.type built from the components (CCL's
 FILE-NAMESTRING escapes a leading dot, \"\\\\.gitignore\"), else the last
 directory component."
-  (let* ((name (pathname-name pn))
-         (type (pathname-type pn))
+  (let* ((name (%plain-name (pathname-name pn)))
+         (type (%plain-name (pathname-type pn)))
          (n (cond ((and (stringp name) (stringp type)) (format nil "~A.~A" name type))
                   ((stringp name) name)
                   ((or name (and type (not (eq type :unspecific)))) (file-namestring pn)))))
@@ -124,7 +144,7 @@ directory component."
         (let ((dir (pathname-directory pn)))
           (when (consp dir)
             (let ((last (car (last dir))))
-              (when (stringp last) last)))))))
+              (when (stringp last) (%plain-name last))))))))
 
 (defun %ensure-directory-pathname (designator)
   "Move a literal file name into the directory without reparsing it.
@@ -236,10 +256,10 @@ Windows drive is RFC 8089 path-absolute: `/C:/Users/foo` (not unix-namestring)."
                   (loop for c in (rest dir)
                         collect (cond ((member c '(:back :up)) "..")
                                       ((and (stringp c) (string= c "..")) "..")
-                                      ((stringp c) c)
+                                      ((stringp c) (%plain-name c))
                                       (t (princ-to-string c))))))
-         (file (let ((n (pathname-name pn))
-                     (ty (pathname-type pn)))
+         (file (let ((n (%plain-name (pathname-name pn)))
+                     (ty (%plain-name (pathname-type pn))))
                  (cond ((and n ty (not (eq ty :unspecific)))
                         (format nil "~A.~A" n ty))
                        ((and n (plusp (length (string n)))) (string n))

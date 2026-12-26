@@ -286,10 +286,20 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
       (flet ((by-name (list) (sort list #'string< :key #'namestring)))
         (values (by-name files) (by-name dirs))))))
 
+(defmethod fs-absolute-p ((fs local-filesystem) pathname)
+  (let ((pn (fs-parse fs pathname)))
+    (and (uiop:absolute-pathname-p pn)
+         (or (not (uiop:os-windows-p)) (%pathname-drive-p pn)))))
+
 (defmethod fs-absolute ((fs local-filesystem) pathname &key (defaults (uiop:getcwd)))
-  (let ((pn (fs-parse fs pathname))
-        (base (%ensure-directory-pathname (fs-parse fs defaults))))
-    (if (uiop:absolute-pathname-p pn) pn (uiop:merge-pathnames* pn base))))
+  (let* ((pn (fs-parse fs pathname))
+         (base (%ensure-directory-pathname (fs-parse fs defaults)))
+         (abs (if (uiop:absolute-pathname-p pn) pn (uiop:merge-pathnames* pn base))))
+    (if (or (fs-absolute-p fs abs) (not (uiop:os-windows-p)))
+        abs
+        ;; The drive of DEFAULTS, or the current one.
+        (make-pathname :device (pathname-device (if (%pathname-drive-p base) base (uiop:getcwd)))
+                       :defaults abs))))
 
 (defmethod fs-resolve ((fs local-filesystem) pathname &key (strict t))
   "Resolve to a physical path. STRICT signals if the leaf does not exist.
@@ -364,21 +374,23 @@ than the directory it points at."
         s)))
 
 #+(and sbcl win32)
-(defun %win32-reparse-point-p (namestring)
-  "T when NAMESTRING is a reparse point (a symlink or junction): win32
-sb-posix has no S-ISLNK, and SBCL's own file-kind probe never answers
-:SYMLINK there. Looked up at run time, so no undefined-function warning."
+(defun %win32-link-p (namestring)
+  "T when NAMESTRING is a symlink, a junction or another reparse point that stands
+for another name; a cloud or deduplicated file is none (#164). Win32 sb-posix has
+no S-ISLNK, and SBCL's own file-kind probe never answers :SYMLINK there. Looked
+up at run time, so no undefined-function warning."
   (let ((get (find-symbol "GET-FILE-ATTRIBUTES" "SB-WIN32")))
     (when (and get (fboundp get))
       (let ((attrs (ignore-errors (funcall get namestring))))
         (and (integerp attrs)
              (/= attrs -1)
              (/= attrs #xFFFFFFFF)
-             (logtest attrs #x400))))))
+             (logtest attrs #x400)
+             (values (%win-kind namestring)))))))
 
 (defmethod fs-symlink-p ((fs local-filesystem) pathname)
   #+(and sbcl win32)
-  (%win32-reparse-point-p (%link-namestring fs pathname))
+  (%win32-link-p (%link-namestring fs pathname))
   #+(and sbcl (not win32))
   (handler-case
       (let ((stat (sb-posix:lstat (%link-namestring fs pathname))))
@@ -744,7 +756,12 @@ DELETE-FILE of a link to a directory tries rmdir(2) (#87)."
   (unless (%ecl-unlink (%link-namestring fs pn))
     (error 'file-error :pathname pn))
   #-(or abcl (and ecl unix))
-  (delete-file (if (uiop:directory-pathname-p pn) (%local-file-form fs pn) pn)))
+  (let ((pn (if (uiop:directory-pathname-p pn) (%local-file-form fs pn) pn))
+        #+(and sbcl win32) (native (%link-namestring fs pn)))
+    #+(and sbcl win32)
+    (when (and (%win32-link-p native) (nth-value 1 (%win-kind native)))
+      (return-from %local-delete-file (%win-delete-directory-link fs pn)))
+    (delete-file pn)))
 
 (defmethod fs-unlink ((fs local-filesystem) pathname &key (missing-ok nil))
   (let ((pn (fs-parse fs pathname)))
@@ -1005,40 +1022,38 @@ tree FROM would replace a real directory, or NIL."
 (defmethod fs-create-symlink ((fs local-filesystem) link target)
   ;; TARGET is stored as written: its POSIX string, never NAMESTRING, which
   ;; escapes * ? [ (#88).
-  ;; sb-posix:symlink is Unix-only (absent on Windows SBCL).
   #+(and sbcl unix)
-  (progn
-    (sb-posix:symlink (%pathname-as-posix (fs-parse fs target))
-                      (%link-namestring fs link))
-    (fs-parse fs link))
+  (sb-posix:symlink (%pathname-as-posix (fs-parse fs target))
+                    (%link-namestring fs link))
+  #+(and sbcl win32)
+  (%win-create-symlink fs link (fs-parse fs target))
   #+(and ecl unix)
-  (progn
-    (unless (%ecl-symlink (%pathname-as-posix (fs-parse fs target))
-                          (%link-namestring fs link))
-      (error 'path-error :filesystem fs :path link :message "symlink failed"))
-    (fs-parse fs link))
+  (unless (%ecl-symlink (%pathname-as-posix (fs-parse fs target))
+                        (%link-namestring fs link))
+    (error 'path-error :filesystem fs :path link :message "symlink failed"))
   #+(or (and ccl unix) (and abcl unix))
-  (progn
-    (unless (#+ccl %ccl-symlink #+abcl %abcl-symlink
-             (%pathname-as-posix (fs-parse fs target))
-             (%link-namestring fs link))
-      (error 'path-error :filesystem fs :path link :message "symlink failed"))
-    (fs-parse fs link))
-  #-(and (or sbcl ecl ccl abcl) unix)
-  (%unsupported fs 'fs-create-symlink link))
+  (unless (#+ccl %ccl-symlink #+abcl %abcl-symlink
+           (%pathname-as-posix (fs-parse fs target))
+           (%link-namestring fs link))
+    (error 'path-error :filesystem fs :path link :message "symlink failed"))
+  #-(or (and (or sbcl ecl ccl abcl) unix) (and sbcl win32))
+  (%unsupported fs 'fs-create-symlink link)
+  (fs-parse fs link))
 
 (defmethod fs-read-symlink ((fs local-filesystem) pathname)
   ;; The target is parsed as a POSIX string, never with PATHNAME, which reads
   ;; * ? [ as wildcards (#88).
   #+(and sbcl unix)
   (%parse-posix (sb-posix:readlink (%link-namestring fs pathname)))
+  #+(and sbcl win32)
+  (%parse-posix (%win-read-link fs pathname))
   #+(or (and ecl unix) (and ccl unix) (and abcl unix))
   (let ((target (#+ecl %ecl-readlink #+ccl %ccl-readlink #+abcl %abcl-readlink
                  (%link-namestring fs pathname))))
     (if target
         (%parse-posix target)
         (error 'path-error :filesystem fs :path pathname :message "readlink failed")))
-  #-(and (or sbcl ecl ccl abcl) unix)
+  #-(or (and (or sbcl ecl ccl abcl) unix) (and sbcl win32))
   (%unsupported fs 'fs-read-symlink pathname))
 
 (defun %open-octets (pn direction &key (if-exists :supersede)
@@ -1177,10 +1192,12 @@ identity), equal absolute paths."
 
 (defmethod fs-as-uri ((fs local-filesystem) pathname)
   "file:// URI of PATHNAME, the path percent-encoded as UTF-8 (`/` stays), as
-Python's Path.as_uri."
-  (format nil "file://~A"
-          (encoding-protocol:percent-encode (uiop:unix-namestring (fs-absolute fs pathname))
-                                            :safe "/")))
+Python's Path.as_uri; a drive is /C:."
+  (let ((abs (fs-absolute fs pathname)))
+    (format nil "file://~@[/~A:~]~A"
+            (%pathname-drive-letter abs)
+            (encoding-protocol:percent-encode (%plain-name (uiop:unix-namestring abs))
+                                              :safe "/"))))
 
 ;;; --- H2a: ranged / streaming reads, hashes, atomic writes, stat -------------
 
@@ -1250,10 +1267,9 @@ implementation has no binding (the caller asks the portable way)."
         ;; No native namestring (a wild pathname): nothing there.
         (file-error () nil))
     (cond ((null attributes) (values nil :missing))
-          ;; A reparse point (symlink, junction): its own entry when not
-          ;; following; else NIL NIL, and the portable way resolves it.
-          ((logtest attributes #x400)
-           (if follow (values nil nil) (values +s-iflnk+ nil nil)))
+          ;; A symlink or junction: its own entry, or what it leads to.
+          ((and (logtest attributes #x400) (%win32-link-p (string-right-trim "\\/" (%native pathname))))
+           (if follow (%win-stat (%native pathname)) (values +s-iflnk+ nil nil)))
           ;; FILE_ATTRIBUTE_DIRECTORY. No permission bits (FS-STAT's mode stays NIL).
           ((logtest attributes #x10) (values +s-ifdir+ 0 mtime))
           (t (values +s-ifreg+ size mtime))))
@@ -1490,8 +1506,14 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
       (sb-unix:unix-rename (coerce (%native from) 'simple-string)
                            (coerce (%native to) 'simple-string))
     (unless ok
-      (error 'path-error :filesystem fs :path to
-                         :message (format nil "MoveFileEx failed: ~A" (sb-int:strerror err)))))
+      ;; MoveFileExW is denied while TO is open anywhere; the rename by handle that a
+      ;; write beneath a root does replaces it.
+      (when (and (eql 5 (abs err)) (uiop:pathname-equal (uiop:pathname-directory-pathname from)
+                                                        (uiop:pathname-directory-pathname to)))
+        (setf err (%win-rename-over (%native from) (%file-namestring* to))))
+      (when err
+        (error 'path-error :filesystem fs :path to
+                           :message (format nil "MoveFileEx failed: ~A" (sb-int:strerror err))))))
   #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
   ;; CL:RENAME-FILE merges FROM into a typeless TO (".gitignore" would become
   ;; ".gitignore.tmp"); an :UNSPECIFIC type stops that.

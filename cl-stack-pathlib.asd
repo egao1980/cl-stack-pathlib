@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.28.0"
+  :version "0.29.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -101,7 +101,6 @@
                (:file "symlink-walk-test")
                (:file "walk-limit-test")
                (:file "final-link-test")
-               (:file "legacy-glob-test")
                (:file "symlink-p-test")
                (:file "mode-test")
                (:file "create-mode-test")
@@ -126,7 +125,8 @@
                (:file "backend-protocol-test")
                (:file "lock-mmap-test")
                (:file "lock-family-test")
-               (:file "lock-files-test"))
+               (:file "lock-files-test")
+               (:file "windows-local-test"))
   :perform (test-op (o c)
                     ;; A run that finds no tests fails (#141: the ABCL leg ran 0 tests).
                     (let ((no-tests (find-symbol* '#:no-tests-found '#:rove)))

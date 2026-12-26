@@ -1,5 +1,24 @@
 (in-package #:cl-stack-pathlib/tests)
 
+(deftest-parametrize lock-and-map-in-an-area
+    ((kind) :ids ("local" "memory") (:local) (:memory))
+  ;; #145: an area is a directory of the filesystem of its base, no filesystem of
+  ;; its own, so locks and mappings are that filesystem's.
+  (with-backend (work kind)
+    (make-tree work '(("base/a.txt" "aaa")))
+    (with-area (a (ensure-directory (join work "base")) :mechanism :copy)
+      (let ((file (join (area-root a) "a.txt")))
+        (ok (eq (path-filesystem work) (path-filesystem file)))
+        (with-file-lock (lock file)
+          (ok (file-lock-held-p lock))
+          (ok (lock-timeout-p (lambda () (lock-file file :timeout 0))))
+          (with-file-lock (other (join work "base/a.txt") :timeout 0)
+            (ok (file-lock-held-p other) "the file of the base has its own lock")))
+        (if (eq kind :memory)
+            (ok (signals (map-file file) 'unsupported-operation))
+            (with-mapped-file (m file)
+              (ok (= 3 (buffer-protocol:buffer-length m)))))))))
+
 ;;; Locks and the files under them: read-only files (#144), errors of :RECORD
 ;;; locks (#149, #150), names of one file (#143), parked descriptors (#152).
 

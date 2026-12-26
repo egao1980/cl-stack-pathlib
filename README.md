@@ -260,6 +260,15 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.29.0:** paths, times and links on Windows. What changes for a caller:
+
+- On the local filesystem of Windows `absolute-p` is false for a path without a drive (`/srv`), as in Python's pathlib; `absolute` adds the drive of `:defaults` or the current one, and `as-uri` keeps the drive (#158). A backend says what is absolute with `fs-absolute-p`.
+- SBCL on Windows: `set-mtime` sets the time. `create-symlink` and `read-symlink` work, the latter for junctions too; without developer mode or the privilege `create-symlink` signals a `path-error` that says so. `unlink` removes a link to a directory (#162).
+- SBCL on Windows: an atomic write replaces a file that another reader has open for sharing deletion, which `MoveFileExW` alone refuses.
+- Only links and junctions count as links on Windows. A cloud file or a deduplicated file is a file, also beneath a root (#164).
+- CCL: a name with `;` or `:` keeps its spelling in listings, `as-posix`, `name` and `extension`, and on disk (#167).
+- The internals `%wild-pattern` and `%name-matches-p` are gone (#124). A backend with its own `fs-glob` matches with `match-p`.
+
 **0.28.0:** fixes for locks, writes and archives. What changes for a caller:
 
 - `lock-file` locks a file it may only read (#144). A missing parent directory is `missing-parent` in both families, on every Lisp and on Windows (#150). Record locks go by file identity, so a link to a locked file is the locked file (#143). An error of a `:record` lock is signalled with no lock of the library held (#149). `:flock` locks under a held `:record` lock reuse one descriptor (#152).
@@ -385,7 +394,7 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 
 `file-size` of a directory is 0 on the local, memory and zip backends (0.6.2), as its `stat` `:size`; it is never the local `st_size` of the directory and never `path-not-found`.
 
-`symlink-p` and `(stat p :follow-symlinks nil)` stay the `lstat(2)` view. On SBCL, local `file-p` / `exists-p` used to be true for a dangling link, because `probe-file` falls back to `lstat`. They now use `stat(2)` wherever there is a binding (SBCL and ECL on unix). The deprecated internals `%name-matches-p` and `%wild-pattern` are back as shims, so a backend that defines its own `fs-glob` against 0.5 still loads and runs.
+`symlink-p` and `(stat p :follow-symlinks nil)` stay the `lstat(2)` view. On SBCL, local `file-p` / `exists-p` used to be true for a dangling link, because `probe-file` falls back to `lstat`. They now use `stat(2)` wherever there is a binding (SBCL and ECL on unix).
 
 ## Amalgamates
 

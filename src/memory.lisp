@@ -33,8 +33,8 @@
          (abs (if (uiop:absolute-pathname-p pn)
                   pn
                   (fs-join fs (memory-fs-cwd fs) pn)))
-         (s (or (uiop:unix-namestring (uiop:ensure-pathname abs :want-pathname t))
-                (namestring abs))))
+         (s (%plain-name (or (uiop:unix-namestring (uiop:ensure-pathname abs :want-pathname t))
+                             (namestring abs)))))
     (cond ((or (string= s "") (string= s ".")) (memory-fs-cwd fs))
           ((char= (char s 0) #\/) (if (and (> (length s) 1) (char= (char s (1- (length s))) #\/))
                                       (subseq s 0 (1- (length s)))
@@ -131,7 +131,7 @@ taken from the real parent (the leaf is kept, as lstat(2) does)."
                                      :allow-create-directory t
                                      :allow-ignore nil))))))(defmethod fs-expanduser ((fs memory-filesystem) pathname)
   (let* ((pn (fs-parse fs pathname))
-         (s (or (uiop:unix-namestring pn) "")))
+         (s (or (%plain-name (uiop:unix-namestring pn)) "")))
     (if (and (plusp (length s)) (char= (char s 0) #\~))
         (fs-join fs (memory-fs-home fs)
                  (if (and (> (length s) 1) (char= (char s 1) #\/))

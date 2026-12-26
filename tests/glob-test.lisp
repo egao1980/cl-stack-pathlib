@@ -1,5 +1,15 @@
 (in-package #:cl-stack-pathlib/tests)
 
+(deftest glob-lists-a-link-under-its-own-name-only
+  (with-filesystem ((make-memory-filesystem))
+    (make-tree (ensure-path "/" :directory t)
+               '(("src/main.lisp" "(main)") ("README" "readme") ("new/name.txt" "1")))
+    (create-symlink "/link" "/src/main.lisp")
+    (ok (equal '("/src/main.lisp") (mapcar #'as-posix (rglob "/" "*.lisp")))
+        "the link /link is not a match, the file is listed once")
+    (ok (equal '("/link") (mapcar #'as-posix (rglob "/" "link"))))
+    (ok (equal '("/src/main.lisp") (mapcar #'as-posix (glob "/" "**/*.lisp" :recursive t))))))
+
 ;;; GLOB / RGLOB / FS-GLOB / MATCH-P pattern syntax (#28): fnmatch rules on
 ;;; each "/"-separated segment ("*", "?", "[a-z]", "[!x]", "\" escapes; none
 ;;; matches "/"), "**" for any number of directories, on every backend.

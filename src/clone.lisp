@@ -119,7 +119,7 @@ not exist yet is judged by its nearest existing ancestor directory."))
 (defgeneric fs-set-mtime (fs pathname universal-time)
   (:documentation "Set the modification time of PATHNAME (symlinks followed)
 to UNIVERSAL-TIME (whole seconds). Returns T when it was set, NIL on a
-backend or platform that cannot set it (zip; local off SBCL unix), where it
+backend or platform that cannot set it (zip; local off SBCL), where it
 is a no-op. A missing PATHNAME signals PATH-NOT-FOUND."))
 
 ;;; --- mechanism registry ------------------------------------------------------------
@@ -521,7 +521,9 @@ with M: the tree hook first, else the walk. → the CLONE-REPORT."
           (error 'path-error :filesystem fs :path pn
                              :message "utimes(2) failed" :cause e)))
       t)
-    #-(and sbcl unix)
+    #+(and sbcl win32)
+    (%win-set-mtime fs pn universal-time)
+    #-(and sbcl (or unix win32))
     nil))
 
 ;;; --- facade --------------------------------------------------------------------

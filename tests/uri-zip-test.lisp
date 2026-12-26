@@ -12,8 +12,10 @@
   (ok (posix= (ensure-path "file://localhost/tmp/caf%C3%A9")
               (concatenate 'string "/tmp/caf" (string (code-char #xE9)))))
   (ok (signals (ensure-path "file://localhostX/tmp/a") 'path-error))
-  (ok (string= (as-uri (ensure-path "/tmp/a b")) "file:///tmp/a%20b"))
-  (ok (posix= (ensure-path (as-uri (ensure-path "/tmp/50%/x"))) "/tmp/50%/x")))
+  (if (uiop:os-windows-p)
+      (ok (string= (as-uri (ensure-path "C:/tmp/a b")) "file:///C:/tmp/a%20b"))
+      (ok (string= (as-uri (ensure-path "/tmp/a b")) "file:///tmp/a%20b")))
+  (ok (posix= (ensure-path (as-uri (ensure-path "/tmp/50%/x"))) (as-posix (absolute "/tmp/50%/x")))))
 
 (deftest zip-stored-roundtrip
   (clear-zip-filesystem-cache)

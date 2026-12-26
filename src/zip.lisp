@@ -130,7 +130,12 @@ name holds `\\`, a drive, or an empty, `.` or `..` segment has no path (#160)."
                   (format nil "bytes:~A" (sxhash bytes))
                   (%archive-key pn))))
     (or (and cache (not bytes) (gethash key *zip-filesystem-cache*))
-        (let* ((source (or bytes pn))
+        (let* ((source (or bytes
+                           ;; ABCL opens no pathname with * ? [ in its name.
+                           #+abcl
+                           (and (wild-pathname-p pn)
+                                (fs-read-bytes (make-instance 'local-filesystem) pn))
+                           pn))
                (zip (handler-case
                         (compression-protocol:open-archive source :format :zip)
                       ((or compression-protocol:compression-error file-error) (e)

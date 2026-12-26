@@ -24,7 +24,7 @@ file beneath its root) and cached; NIL for other kinds."
   (print-unreadable-object (m stream :type t)
     (format stream "~A:~D:~D"
             (let ((p (grep-match-path m)))
-              (if (path-p p) (as-posix p) (ignore-errors (uiop:unix-namestring p))))
+              (if (path-p p) (as-posix p) (ignore-errors (%plain-name (uiop:unix-namestring p)))))
             (grep-match-line m) (grep-match-column m))))
 
 (defmethod print-object ((st file-stat) stream)
