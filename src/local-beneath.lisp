@@ -106,6 +106,37 @@
   (and (>= (length list) (length prefix))
        (every #'string= prefix list)))
 
+(defun %beneath-same-name-p (a b)
+  "A and B are one name but for case and Unicode normalisation."
+  (flet ((fold (name)
+           (sb-unicode:normalize-string
+            (sb-unicode:casefold (sb-unicode:normalize-string name :nfd)) :nfd)))
+    (or (string= a b) (string= (fold a) (fold b)))))
+(defun %beneath-name-on-disk (dirfd name)
+  "NAME, an entry of the directory DIRFD, as the disk spells it: on macOS by
+getattrlistat(2), links not followed. NAME itself when nothing is there, or
+when the OS answers with another name of the file (a hard link)."
+  #-darwin (progn dirfd name)
+  #+darwin
+  (let ((request (make-array 6 :element-type '(unsigned-byte 32) :initial-element 0))
+        (answer (make-array 1200 :element-type '(unsigned-byte 8) :initial-element 0)))
+    ;; struct attrlist: ATTR_BIT_MAP_COUNT 5 (u16, u16 0), ATTR_CMN_NAME 1.
+    (setf (aref request 0) 5
+          (aref request 1) 1)
+    (sb-sys:with-pinned-objects (request answer)
+      (let ((sap (sb-sys:vector-sap answer)))
+        (if (zerop (sb-alien:alien-funcall
+                    (%beneath-libc "getattrlistat" sb-alien:int sb-alien:int
+                                   sb-alien:c-string
+                                   sb-sys:system-area-pointer sb-sys:system-area-pointer
+                                   sb-alien:size-t sb-alien:unsigned-long)
+                    dirfd (%beneath-c-name name) (sb-sys:vector-sap request)
+                    sap (length answer) 1)) ; FSOPT_NOFOLLOW
+            ;; u32 size, then attrreference: i32 offset from itself, u32 length.
+            (let* ((start (+ 4 (sb-sys:signed-sap-ref-32 sap 4)))
+                   (found (utf8-decode (subseq answer start (position 0 answer :start start)))))
+              (if (%beneath-same-name-p found name) found name))
+            name)))))
 (defun %call-beneath (fs root segments fn &key final-directory create before)
   "Walk SEGMENTS beneath ROOT through held directory fds and call FN with
 (dirfd name resolved): DIRFD the directory that holds the last segment, NAME
@@ -151,10 +182,28 @@ fds are closed when FN returns; FN's values are returned."
                                                                   (and name (list name)))))
                                                 (if segs (%beneath-join segs) ".")))
                                             (verify ()
-                                              (let ((p (%beneath-fd-path (cur))))
-                                                (when (and p (not (%beneath-prefix-p
-                                                                   root-segs (%beneath-split p))))
-                                                  (escape :outside "~A moved out of the root" (resolved)))))
+                                              ;; The names of (CUR) below the root by its own path,
+                                              ;; or :UNKNOWN.
+                                              (let* ((p (%beneath-fd-path (cur)))
+                                                     (names (and p (%beneath-split p))))
+                                                (cond ((null p) :unknown)
+                                                      ((%beneath-prefix-p root-segs names)
+                                                       (nthcdr (length root-segs) names))
+                                                      (t (escape :outside "~A moved out of the root"
+                                                                 (resolved))))))
+                                            (adopt-names (names)
+                                              ;; Spell the held directories as the disk does. NIL when
+                                              ;; NAMES are not theirs: one was renamed since.
+                                              (let ((held (reverse (remove nil stack :key #'cdr))))
+                                                (cond ((eq names :unknown) t)
+                                                      ((and (= (length names) (length held))
+                                                            (every #'%beneath-same-name-p
+                                                                   names (mapcar #'car held)))
+                                                       (loop for entry in held
+                                                             for name in names
+                                                             do (setf (car entry) name))
+                                                       t)
+                                                      (t nil))))
                                             (materialise ()
                                               ;; Shallowest first: (CUR) is always the parent made or held.
                                               (dolist (entry (reverse stack))
@@ -177,13 +226,28 @@ fds are closed when FN returns; FN's values are returned."
                                                        (throw '%beneath-retry :retry))
                                                       (t (%beneath-fail fs (resolved) "open" (- fd))))))))
                                             (finish (name)
-                                              (verify)
-                                              (let ((resolved (resolved name)))
-                                                (when before
-                                                  (funcall before name resolved)
-                                                  (materialise)
-                                                  (verify))
-                                                (funcall fn (cur) name resolved)))
+                                              (let* ((below (verify))
+                                                     (settled (adopt-names below)))
+                                                (when (and create (not settled))
+                                                  (throw '%beneath-retry :retry))
+                                                (when (and name (not (pending-p)))
+                                                  (setf name (%beneath-name-on-disk (cur) name)))
+                                                (let ((resolved (resolved name)))
+                                                  (when before
+                                                    (funcall before name resolved)
+                                                    (materialise))
+                                                  ;; The names again, just before a write: one that
+                                                  ;; changed since starts the walk over.
+                                                  (when create
+                                                    (let ((now (verify)))
+                                                      (unless (and (if (eq below :unknown)
+                                                                       (eq now :unknown)
+                                                                       (equal now (reverse (mapcar #'car stack))))
+                                                                   (or (null name)
+                                                                       (string= name (%beneath-name-on-disk
+                                                                                      (cur) name))))
+                                                        (throw '%beneath-retry :retry))))
+                                                  (funcall fn (cur) name resolved))))
                                             (splice (seg target)
                                               (when (> (incf links) +beneath-max-links+)
                                                 (error 'symlink-loop :filesystem fs :path given
@@ -457,7 +521,10 @@ write reads an existing target to hash it for compare-and-swap.")
                                                                 sb-posix:o-wronly sb-posix:o-nofollow)
                                               create-mode))
                          (done nil))
-                    (when (minusp fd) (%beneath-fail fs resolved "create a temp file" (- fd)))
+                    (when (minusp fd)
+                      ;; The held directory was deleted: walk again.
+                      (when (= (- fd) sb-posix:enoent) (throw '%beneath-retry :retry))
+                      (%beneath-fail fs resolved "create a temp file" (- fd)))
                     (unwind-protect
                          (progn
                            (when keep (sb-posix:fchmod fd keep))
@@ -472,7 +539,7 @@ write reads an existing target to hash it for compare-and-swap.")
                            (setf done t))
                       (unless done (%beneath-unlinkat dirfd tmp))))))
            (multiple-value-bind (written current)
-               (%cas-write fs pn (namestring pn) expected-hash
+               (%cas-write fs pn (%path-lock-name fs pn) expected-hash
                            #'inspect-target
                            #'write-it)
              (values (if written (octets-hash vec) current) written resolved)))))
