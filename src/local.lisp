@@ -111,10 +111,12 @@ reads it as type \"gitignore\")."
 ;;; CCL::%STAT, the call CCL's own PROBE-FILE makes.
 #+(and ccl unix)
 (progn
-  (defparameter +ccl-eloop+
-    ;; #$ reads CCL's interface database; read at load time so other Lisps
-    ;; never see the reader macro.
-    (eval (read-from-string "#$ELOOP")))
+  (defmacro %ccl-os-constant (expression)
+    "The value of EXPRESSION, a string with #$ constants in it. A string, so
+other Lisps never see that reader macro; read when this file is compiled, so
+loading the fasl needs no interface database."
+    (eval (read-from-string expression)))
+  (defconstant +ccl-eloop+ (%ccl-os-constant "#$ELOOP"))
   (defun %ccl-stat-errno (namestring follow)
     "errno of stat(2) (lstat(2) when FOLLOW is NIL) on NAMESTRING; 0 when it succeeds."
     (ccl:with-filename-cstrs ((p namestring))
@@ -1394,10 +1396,8 @@ of PATHNAME fails; T when it succeeds, NIL without a stat binding."
   #-(and (or sbcl ecl ccl) unix) (progn mask nil))
 
 #+(and ccl (not windows))
-(defparameter +ccl-create-exclusive+
-  ;; #$ reads CCL's own interface database; read at load time so other
-  ;; Lisps never see the reader macro.
-  (eval (read-from-string "(logior #$O_CREAT #$O_EXCL #$O_WRONLY)")))
+(defconstant +ccl-create-exclusive+
+  (%ccl-os-constant "(logior #$O_CREAT #$O_EXCL #$O_WRONLY)"))
 
 (defvar *atomic-write-temp-hook* nil
   "Internal test hook: called with the temp pathname right after it is
@@ -1624,6 +1624,27 @@ included), so atomic writes go through links."
 
 (defmethod fs-atomic-write-target ((fs local-filesystem) pathname)
   (%local-write-target fs pathname))
+
+;; The real path of what exists of it, plus the missing names, without case:
+;; the same before and after a write makes the missing directories. On a
+;; case-sensitive volume two files may share a name, which costs a wait.
+(defmethod %path-lock-name ((fs local-filesystem) pathname)
+  (labels ((real (pn)
+             #+(and sbcl win32) (%win-real-name fs pn)
+             #-(and sbcl win32)
+             (let ((true (handler-case (uiop:probe-file* pn :truename t)
+                           (file-error () nil))))
+               (and true (%native true))))
+           (leaf (pn)
+             (let ((s (string-right-trim "/\\" (%native pn))))
+               (subseq s (1+ (or (position-if (lambda (c) (find c "/\\")) s :from-end t) -1)))))
+           (name (pn)
+             (let ((real (real pn))
+                   (parent (fs-parent fs pn)))
+               (cond (real (string-right-trim "/" real))
+                     ((null parent) (%native pn))
+                     (t (concatenate 'string (name parent) "/" (leaf pn)))))))
+    (string-downcase (string-upcase (name (fs-absolute fs pathname))))))
 
 (defmethod fs-atomic-replace ((fs local-filesystem) target octets mode)
   ;; A temp file in TARGET's directory, then rename(2).
