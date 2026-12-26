@@ -71,7 +71,7 @@ on the same filesystem, :PATHS a list of them."
 (defun %designator-posix (designator)
   (etypecase designator
     (path (as-posix designator))
-    (pathname (or (uiop:unix-namestring designator) (namestring designator)))
+    (pathname (%plain-name (or (uiop:unix-namestring designator) (namestring designator))))
     (string designator)
     (symbol (string designator))))
 
@@ -117,7 +117,7 @@ on the same filesystem, :PATHS a list of them."
     (when (consp dir)
       (dolist (c (rest dir))
         ;; ECL's MAKE-PATHNAME turns a ".." component into :UP.
-        (cond ((stringp c) (push c out))
+        (cond ((stringp c) (push (%plain-name c) out))
               ((member c '(:up :back)) (push ".." out)))))
     (let ((fn (%file-namestring* pn)))
       (when fn (push fn out)))
@@ -159,7 +159,7 @@ Stops when PARENT is a fixed point (root), so broken backends cannot loop."
     (%wrap fs (fs-join fs dir new-name))))
 
 (defun base (designator)
-  (pathname-name (%pn designator)))
+  (%plain-name (pathname-name (%pn designator))))
 
 (%alias-function stem base)
 
@@ -171,7 +171,7 @@ Stops when PARENT is a fixed point (root), so broken backends cannot loop."
 (%alias-function with-stem with-base)
 
 (defun extension (designator)
-  (let ((type (pathname-type (%pn designator))))
+  (let ((type (%plain-name (pathname-type (%pn designator)))))
     (if (and type (not (eq type :unspecific))) (string type) "")))
 
 (defun suffix (designator)

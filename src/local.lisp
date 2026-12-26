@@ -1179,7 +1179,7 @@ identity), equal absolute paths."
   "file:// URI of PATHNAME, the path percent-encoded as UTF-8 (`/` stays), as
 Python's Path.as_uri."
   (format nil "file://~A"
-          (encoding-protocol:percent-encode (uiop:unix-namestring (fs-absolute fs pathname))
+          (encoding-protocol:percent-encode (%plain-name (uiop:unix-namestring (fs-absolute fs pathname)))
                                             :safe "/")))
 
 ;;; --- H2a: ranged / streaming reads, hashes, atomic writes, stat -------------
