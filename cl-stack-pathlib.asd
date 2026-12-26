@@ -101,7 +101,6 @@
                (:file "symlink-walk-test")
                (:file "walk-limit-test")
                (:file "final-link-test")
-               (:file "legacy-glob-test")
                (:file "symlink-p-test")
                (:file "mode-test")
                (:file "create-mode-test")

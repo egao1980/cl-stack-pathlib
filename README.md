@@ -385,7 +385,7 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 
 `file-size` of a directory is 0 on the local, memory and zip backends (0.6.2), as its `stat` `:size`; it is never the local `st_size` of the directory and never `path-not-found`.
 
-`symlink-p` and `(stat p :follow-symlinks nil)` stay the `lstat(2)` view. On SBCL, local `file-p` / `exists-p` used to be true for a dangling link, because `probe-file` falls back to `lstat`. They now use `stat(2)` wherever there is a binding (SBCL and ECL on unix). The deprecated internals `%name-matches-p` and `%wild-pattern` are back as shims, so a backend that defines its own `fs-glob` against 0.5 still loads and runs.
+`symlink-p` and `(stat p :follow-symlinks nil)` stay the `lstat(2)` view. On SBCL, local `file-p` / `exists-p` used to be true for a dangling link, because `probe-file` falls back to `lstat`. They now use `stat(2)` wherever there is a binding (SBCL and ECL on unix).
 
 ## Amalgamates
 
