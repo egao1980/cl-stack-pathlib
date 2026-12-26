@@ -1,44 +1,26 @@
 (in-package #:cl-stack-pathlib)
 
 ;;; Per-path locks for compare-and-swap writes (#51). A fixed table of
-;;; striped spin locks on atomic-protocol flags, keyed by the target's real
-;;; path without case (%PATH-LOCK-NAME, #159), so every spelling of a path
-;;; takes one lock: the hash check and the write of one path never interleave
-;;; with another locked write of that path in this image. Hard links are
-;;; separate names, as a write replaces the name. Other processes are not
-;;; locked out: across processes CAS stays best-effort.
+;;; striped recursive locks, keyed by the target's real path without case
+;;; (%PATH-LOCK-NAME, #159), so every spelling of a path takes one lock: the
+;;; hash check and the write of one path never interleave with another locked
+;;; write of that path in this image. Hard links are separate names, as a
+;;; write replaces the name. Other processes are not locked out: across
+;;; processes CAS stays best-effort.
 
 (defconstant +path-lock-stripes+ 64)
 
 (defvar *path-locks*
   (let ((v (make-array +path-lock-stripes+)))
     (dotimes (i +path-lock-stripes+ v)
-      (setf (svref v i) (stack-atomic:make-atomic-flag)))))
-
-(defvar *held-path-locks* '()
-  "Stripes this thread holds (a dynamic binding is per thread): a nested
-locked write on a held stripe goes straight through.")
-
-(defun %path-lock-backoff (spins)
-  (if (< spins 64)
-      nil
-      (sleep (if (< spins 256) 0 0.0005))))
+      (setf (svref v i) (stack-concurrency:make-recursive-lock :name "path lock")))))
 
 (defun %call-with-path-lock (name thunk)
-  "Call THUNK holding the stripe lock of NAME (a string); its values."
+  "Call THUNK holding the stripe lock of NAME (a string); its values. A stripe
+this thread already holds is taken again."
   (declare (type string name) (type function thunk))
-  (let ((flag (svref *path-locks* (mod (sxhash name) +path-lock-stripes+))))
-    (if (member flag *held-path-locks* :test #'eq)
-        (funcall thunk)
-        (let ((acquired nil))
-          (unwind-protect
-               (progn
-                 (loop for spins of-type fixnum from 0
-                       until (setf acquired (not (stack-atomic:atomic-flag-test-and-set flag)))
-                       do (%path-lock-backoff spins))
-                 (let ((*held-path-locks* (cons flag *held-path-locks*)))
-                   (funcall thunk)))
-            (when acquired (stack-atomic:atomic-flag-clear flag)))))))
+  (stack-concurrency:with-lock ((svref *path-locks* (mod (sxhash name) +path-lock-stripes+)))
+    (funcall thunk)))
 
 (defgeneric %path-lock-name (fs pathname)
   (:documentation "The path lock name (a string) of the file PATHNAME on FS, the

@@ -260,6 +260,8 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.29.1:** the per-path lock of compare-and-swap writes and the lock around the in-image lock table come from `concurrency-protocol` (new dependency); the private spin lock is gone (#170). A waiting thread blocks, it no longer polls.
+
 **0.29.0:** paths, times and links on Windows. What changes for a caller:
 
 - On the local filesystem of Windows `absolute-p` is false for a path without a drive (`/srv`), as in Python's pathlib; `absolute` adds the drive of `:defaults` or the current one, and `as-uri` keeps the drive (#158). A backend says what is absolute with `fs-absolute-p`.

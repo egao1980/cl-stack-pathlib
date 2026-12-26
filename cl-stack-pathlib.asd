@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.29.0"
+  :version "0.29.1"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -9,7 +9,9 @@
                (:version "process-protocol" "0.12.0")
                ;; SHA-256 (built in, no backend needed) and hex
                (:version "crypto-protocol" "0.6.0")
-               ;; per-path locks for compare-and-swap writes
+               ;; per-path locks for compare-and-swap writes, the in-image lock table
+               (:version "concurrency-protocol" "0.4.0")
+               ;; release flags and the table of mapped files
                (:version "atomic-protocol" "0.1.2")
                ;; MAP-FILE returns a :FOREIGN buffer
                (:version "buffer-protocol" "0.4.0")
@@ -65,7 +67,7 @@
   :depends-on ("cl-stack-pathlib" "cl-stack-pathlib/journal-suite"
                "cl-stack-pathlib/clone-suite" (:version "rove" "0.15.1") "rove-fixtures"
                "buffer-protocol"
-               (:version "concurrency-protocol" "0.1.0"))
+               (:version "concurrency-protocol" "0.4.0"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
