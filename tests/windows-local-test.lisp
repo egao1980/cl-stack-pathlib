@@ -25,6 +25,15 @@
       (ok (signals (set-mtime file (- (expt 10 12))) 'path-error) "before 1601")
       (ok (signals (set-mtime (join root "missing") 3000000000) 'path-not-found)))))
 
+(deftest windows-atomic-write-over-an-open-file
+  ;; Every handle beneath.lisp's Windows side opens shares deletion, as here.
+  (with-windows-tree (work root)
+    (let ((file (join root "index.html")))
+      (with-open-stream (in (open-beneath root "index.html"))
+        (fs-write-atomic (path-filesystem file) (path-pathname file) (utf8-encode "new"))
+        (ok (equal "new" (read-text file)))
+        (ok (= (char-code #\i) (read-byte in)) "the reader keeps the old file")))))
+
 (deftest windows-symlinks
   (with-windows-tree (work root)
     (let ((link (join root "link.html"))

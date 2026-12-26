@@ -289,8 +289,7 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
 (defmethod fs-absolute-p ((fs local-filesystem) pathname)
   (let ((pn (fs-parse fs pathname)))
     (and (uiop:absolute-pathname-p pn)
-         (or (not (uiop:os-windows-p))
-             (and (%canonical-device (pathname-device pn)) t)))))
+         (or (not (uiop:os-windows-p)) (%pathname-drive-p pn)))))
 
 (defmethod fs-absolute ((fs local-filesystem) pathname &key (defaults (uiop:getcwd)))
   (let* ((pn (fs-parse fs pathname))
@@ -299,8 +298,7 @@ classes (sun.nio.fs.UnixPath, ...) are not open to reflection."
     (if (or (fs-absolute-p fs abs) (not (uiop:os-windows-p)))
         abs
         ;; The drive of DEFAULTS, or the current one.
-        (make-pathname :device (or (%canonical-device (pathname-device base))
-                                   (pathname-device (uiop:getcwd)))
+        (make-pathname :device (pathname-device (if (%pathname-drive-p base) base (uiop:getcwd)))
                        :defaults abs))))
 
 (defmethod fs-resolve ((fs local-filesystem) pathname &key (strict t))
@@ -1269,10 +1267,9 @@ implementation has no binding (the caller asks the portable way)."
         ;; No native namestring (a wild pathname): nothing there.
         (file-error () nil))
     (cond ((null attributes) (values nil :missing))
-          ;; A reparse point (symlink, junction): its own entry when not
-          ;; following; else NIL NIL, and the portable way resolves it.
-          ((logtest attributes #x400)
-           (if follow (values nil nil) (values +s-iflnk+ nil nil)))
+          ;; A symlink or junction: its own entry, or what it leads to.
+          ((and (logtest attributes #x400) (%win32-link-p (string-right-trim "\\/" (%native pathname))))
+           (if follow (%win-stat (%native pathname)) (values +s-iflnk+ nil nil)))
           ;; FILE_ATTRIBUTE_DIRECTORY. No permission bits (FS-STAT's mode stays NIL).
           ((logtest attributes #x10) (values +s-ifdir+ 0 mtime))
           (t (values +s-ifreg+ size mtime))))
@@ -1509,8 +1506,14 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
       (sb-unix:unix-rename (coerce (%native from) 'simple-string)
                            (coerce (%native to) 'simple-string))
     (unless ok
-      (error 'path-error :filesystem fs :path to
-                         :message (format nil "MoveFileEx failed: ~A" (sb-int:strerror err)))))
+      ;; MoveFileExW is denied while TO is open anywhere; the rename by handle that a
+      ;; write beneath a root does replaces it.
+      (when (and (eql 5 (abs err)) (uiop:pathname-equal (uiop:pathname-directory-pathname from)
+                                                        (uiop:pathname-directory-pathname to)))
+        (setf err (%win-rename-over (%native from) (%file-namestring* to))))
+      (when err
+        (error 'path-error :filesystem fs :path to
+                           :message (format nil "MoveFileEx failed: ~A" (sb-int:strerror err))))))
   #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
   ;; CL:RENAME-FILE merges FROM into a typeless TO (".gitignore" would become
   ;; ".gitignore.tmp"); an :UNSPECIFIC type stops that.

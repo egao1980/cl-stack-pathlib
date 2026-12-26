@@ -17,6 +17,10 @@ parsed string :UNSPECIFIC (NIL on ECL, whose NAMESTRING signals on
       #-ecl :unspecific #+ecl nil
       device))
 
+(defun %pathname-drive-p (pathname)
+  "True when PATHNAME has a drive or, on Windows, a host."
+  (not (member (pathname-device pathname) '(nil :unspecific))))
+
 (defun %canonical-pathname (pathname)
   "PATHNAME with its device in canonical form (%CANONICAL-DEVICE) and version
 :NEWEST as NIL (ECL's #p\"/a\" has :NEWEST, a parsed string NIL)."

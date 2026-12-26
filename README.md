@@ -264,6 +264,7 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 
 - On the local filesystem of Windows `absolute-p` is false for a path without a drive (`/srv`), as in Python's pathlib; `absolute` adds the drive of `:defaults` or the current one, and `as-uri` keeps the drive (#158). A backend says what is absolute with `fs-absolute-p`.
 - SBCL on Windows: `set-mtime` sets the time. `create-symlink` and `read-symlink` work, the latter for junctions too; without developer mode or the privilege `create-symlink` signals a `path-error` that says so. `unlink` removes a link to a directory (#162).
+- SBCL on Windows: an atomic write replaces a file that another reader has open for sharing deletion, which `MoveFileExW` alone refuses.
 - Only links and junctions count as links on Windows. A cloud file or a deduplicated file is a file, also beneath a root (#164).
 - CCL: a name with `;` or `:` keeps its spelling in listings, `as-posix`, `name` and `extension`, and on disk (#167).
 - The internals `%wild-pattern` and `%name-matches-p` are gone (#124). A backend with its own `fs-glob` matches with `match-p`.

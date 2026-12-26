@@ -249,6 +249,19 @@ not open counts as a link."
                          (logtest attributes +win-attribute-directory+)))
             (%os-close-handle handle))
           (values t nil))))
+  (defun %win-stat (native)
+    "As %LOCAL-RAW-STAT, of what the link NATIVE leads to."
+    (multiple-value-bind (handle code) (%win-open-path native)
+      (cond (handle
+             (unwind-protect
+                  (multiple-value-bind (attributes size mtime) (%win-info nil native handle)
+                    (if (logtest attributes +win-attribute-directory+)
+                        (values +s-ifdir+ 0 mtime)
+                        (values +s-ifreg+ size mtime)))
+               (%os-close-handle handle)))
+            ;; ERROR_CANT_RESOLVE_FILENAME
+            ((= code 1921) (values nil :loop))
+            (t (values nil :missing)))))
   (defun %win-set-mtime (fs pathname universal-time)
     "Set the last write time of the file or directory PATHNAME reaches."
     (let ((filetime (* (+ universal-time +win-epoch+) 10000000)))
@@ -567,6 +580,15 @@ there: NIL, or the Win32 error."
           (setf (aref octets 0) 1
                 status (%win-set-information handle 10 octets)))
         (and status (%win-error status)))))
+  (defun %win-rename-over (native name)
+    "Rename the file NATIVE to NAME in its directory, over a file that may be open:
+NIL, or the Win32 error."
+    ;; DELETE, SYNCHRONIZE, FILE_READ_ATTRIBUTES
+    (multiple-value-bind (handle code) (%win-open-path native :access #x110080 :itself t)
+      (if handle
+          (unwind-protect (%win-rename handle name)
+            (%os-close-handle handle))
+          code)))
 
   (defun %win-make-directories (fs path entries hold)
     "Make the directories of ENTRIES that are not there, shallowest first. A link
