@@ -117,21 +117,10 @@ return NIL. Pauses start at 1 ms and double up to +LOCK-POLL-CAP+."
   "KEY → (mode count data parked): the locks this image holds through the
 table. PARKED: idle handles of the file, closed with the last release.")
 
-(defvar *image-locks-guard* (stack-atomic:make-atomic-flag))
-
-(defun %call-with-image-locks (thunk)
-  (let ((acquired nil))
-    (unwind-protect
-         (progn
-           (loop for spins of-type fixnum from 0
-                 until (setf acquired (not (stack-atomic:atomic-flag-test-and-set
-                                            *image-locks-guard*)))
-                 do (%path-lock-backoff spins))
-           (funcall thunk))
-      (when acquired (stack-atomic:atomic-flag-clear *image-locks-guard*)))))
+(defvar *image-locks-guard* (stack-concurrency:make-lock :name "image locks"))
 
 (defmacro %with-image-locks (&body body)
-  `(%call-with-image-locks (lambda () ,@body)))
+  `(stack-concurrency:with-lock (*image-locks-guard*) ,@body))
 
 (defun %image-lock-try (key mode &optional (data t))
   "Take KEY in MODE when no lock in the table excludes it; the first holder

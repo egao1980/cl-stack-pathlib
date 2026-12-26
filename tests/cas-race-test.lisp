@@ -79,6 +79,27 @@
                           (fs-content-hash fs pn))
                  "the file holds the winner's bytes"))))))))
 
+;;; #170: the hash check runs under the path lock; a write of the same path
+;;; from inside it takes the lock again instead of waiting for itself.
+
+(defclass nested-write-fs (memory-filesystem)
+  ((nested :initform nil :accessor fs-nested)))
+
+(defmethod fs-content-hash :around ((fs nested-write-fs) pathname)
+  (when (fs-nested fs)
+    (setf (fs-nested fs) nil)
+    (fs-write-atomic fs pathname (octets "inner")))
+  (call-next-method))
+
+(deftest cas-nested-write-takes-its-own-lock-again
+  (let ((fs (change-class (make-memory-filesystem) 'nested-write-fs)))
+    (fs-mkdir fs "/work" :parents t :exist-ok t)
+    (let ((pn (fs-parse fs "/work/f.txt")))
+      (fs-write-atomic fs pn (octets "v0"))
+      (setf (fs-nested fs) t)
+      (ok (eq :written (cas-write-outcome fs pn "outer" (octets-hash (octets "inner")))))
+      (ok (string= (octets-hash (octets "outer")) (fs-content-hash fs pn))))))
+
 (deftest-parametrize cas-mismatch-signalled-outside-the-lock
     ((kind) :ids ("local" "memory") (:local) (:memory))
   ;; A handler for CONTENT-HASH-MISMATCH may wait for another thread that
