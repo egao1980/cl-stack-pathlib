@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.27.0"
+  :version "0.28.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -125,7 +125,8 @@
                (:file "access-test")
                (:file "backend-protocol-test")
                (:file "lock-mmap-test")
-               (:file "lock-family-test"))
+               (:file "lock-family-test")
+               (:file "lock-files-test"))
   :perform (test-op (o c)
                     ;; A run that finds no tests fails (#141: the ABCL leg ran 0 tests).
                     (let ((no-tests (find-symbol* '#:no-tests-found '#:rove)))

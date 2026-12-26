@@ -103,3 +103,75 @@
        ;; Let a blocked writer finish before the directory goes away.
        (loop repeat 2000 until (stack-atomic:atomic-flag-value done) do (sleep 0.001))
        (ok (string= (octets-hash (octets "other")) (fs-content-hash fs pn)))))))
+
+;;; #159: one lock for every spelling of a path.
+
+(defun racing-increments (fs increment count)
+  "Two threads call INCREMENT (of 0 or 1, the thread; true when it wrote)
+COUNT times each. → how many calls wrote."
+  (let ((threads (loop for i below 2
+                       collect (let ((i i))
+                                 (stack-concurrency:make-thread
+                                  (lambda ()
+                                    (let ((*filesystem* fs))
+                                      (loop repeat count count (funcall increment i))))
+                                  :name "cas-spelling")))))
+    (reduce #'+ (mapcar #'stack-concurrency:join-thread threads))))
+
+(defun increment-file (path)
+  "Read the number in PATH and write its successor, compare-and-swap."
+  (let ((old (read-bytes path)))
+    (handler-case
+        (progn (write-bytes path (octets (princ-to-string
+                                          (1+ (parse-integer (map 'string #'code-char old)))))
+                            :atomic t :expected-hash (octets-hash old))
+          t)
+      (content-hash-mismatch () nil))))
+
+(deftest-parametrize cas-other-spelling-same-lock
+    ((kind spelling) :ids ("local-directory-link" "local-case" "memory-directory-link")
+     (:local :link) (:local :case) (:memory :link))
+  (with-backend (work kind)
+    (let* ((dir (join work "root"))
+           (f (join dir "n.txt"))
+           (other (if (eq spelling :case) (join work "ROOT" "N.TXT") (join work "link" "n.txt"))))
+      (mkdir dir)
+      (write-text f "0")
+      (if (not (and (or (eq spelling :case)
+                        (handler-case (progn (create-symlink (join work "link") dir) t)
+                          (unsupported-operation () nil)))
+                    (file-p other)))
+          (skip "no other spelling here")
+          (let ((wrote (racing-increments
+                        *filesystem* (lambda (i) (increment-file (if (zerop i) f other))) 200)))
+            (ok (= wrote (parse-integer (read-text f)))
+                "every write that was reported is in the file"))))))
+
+(deftest cas-beneath-other-spelling-same-lock
+  (with-backend (work :local)
+    (let* ((dir (join work "root"))
+           (link (join work "link"))
+           (f (join dir "n.txt")))
+      (mkdir dir)
+      (write-text f "0")
+      (if (not (handler-case (progn (create-symlink link dir) t)
+                 (unsupported-operation () nil)))
+          (skip "no symbolic links here")
+          (let ((wrote (racing-increments
+                        *filesystem*
+                        (lambda (i)
+                          (if (zerop i)
+                              (increment-file f)
+                              (let ((old (read-bytes-beneath link "n.txt")))
+                                (handler-case
+                                    (progn
+                                      (write-text-beneath
+                                       link "n.txt"
+                                       (princ-to-string
+                                        (1+ (parse-integer (map 'string #'code-char old))))
+                                       :expected-hash (octets-hash old))
+                                      t)
+                                  (content-hash-mismatch () nil)))))
+                        200)))
+            (ok (= wrote (parse-integer (read-text f)))
+                "every write that was reported is in the file"))))))

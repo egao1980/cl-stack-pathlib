@@ -190,6 +190,14 @@ in it. (ReOpenFile does not take a directory.)"
                                           :separator "\\")
                                       :test #'string=)))
                      (t (setf size (1+ n)))))))
+  (defun %win-real-name (fs pathname)
+    "The path on disk of the object PATHNAME reaches, links, junctions and short
+names resolved, without its volume; NIL when there is none."
+    (let ((handle (%win-open-root (%native pathname))))
+      (when handle
+        (unwind-protect
+             (format nil "~{/~A~}" (%win-final-names fs pathname handle))
+          (%os-close-handle handle)))))
 
   (defun %win-same-name-p (a b)
     "A and B are one name to the OS: equal by its own table of upper case."
@@ -530,7 +538,7 @@ the last name of PATH beneath the handle ROOT, if that is still what it says."
                         (dir (%win-entry-handle (car (last directories)))))
                     (%win-check-settled fs resolved root dir)
                     (multiple-value-bind (written current)
-                        (%cas-write fs pn (namestring pn) expected-hash
+                        (%cas-write fs pn (%path-lock-name fs pn) expected-hash
                                     (lambda () (%win-file-hash fs resolved dir name))
                                     (lambda (&optional inspected)
                                       (declare (ignore inspected))

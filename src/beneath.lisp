@@ -20,9 +20,11 @@
 ;;; directory fd per segment (openat with O_NOFOLLOW|O_DIRECTORY), reads a
 ;;; link with readlinkat and walks its target from the fds it holds, and
 ;;; checks the last directory's own path (F_GETPATH, /proc/self/fd) is under
-;;; ROOT. Files are opened with O_NOFOLLOW|O_NONBLOCK and fstat'ed: anything
-;;; but a regular file is refused before a byte is read. Writes create a temp
-;;; file with openat(O_CREAT|O_EXCL) in the parent's fd and renameat it.
+;;; ROOT. On macOS RESOLVED has the names on disk (getattrlistat). Files are
+;;; opened with O_NOFOLLOW|O_NONBLOCK and fstat'ed: anything but a regular
+;;; file is refused before a byte is read. Writes create a temp file with
+;;; openat(O_CREAT|O_EXCL) in the parent's fd and renameat it. A write whose
+;;; directory was renamed or deleted while :CHECK ran walks again (#161).
 ;;; Not covered: a directory already opened by the walk and moved out of ROOT
 ;;; by another process before the last openat.
 ;;;

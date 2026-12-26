@@ -55,6 +55,26 @@ lies in, or NIL. A released BUFFER signals BUFFER-RELEASED-ERROR."
 
 #+cl-stack-pathlib-mapped-files
 (progn
+  (defun %wrap-mapping (record delta length read-only)
+    "The buffer of LENGTH octets at DELTA in the mapping RECORD describes, which
+is unmapped when no buffer comes of it."
+    (let ((done nil))
+      (flet ((unmap ()
+               (stack-atomic:atomic-reference-update
+                *mappings* (lambda (list) (remove record list)))
+               (%os-munmap (%mapping-base record) (%mapping-length record)
+                           (%mapping-handle record))))
+        (unwind-protect
+             (progn
+               (stack-atomic:atomic-push record *mappings*)
+               (prog1 (buffer-protocol:wrap-foreign
+                       (%os-pointer (+ (%mapping-base record) delta)) length
+                       :element-type :u8 :read-only read-only
+                       :description (format nil "mapping of ~A"
+                                            (%native (%mapping-pathname record)))
+                       :release #'unmap)
+                 (setf done t)))
+          (unless done (unmap))))))
   (defmethod fs-map-file ((fs local-filesystem) pathname access offset length)
     (let ((pn (fs-parse fs pathname))
           (read-only (eq access :read)))
@@ -77,16 +97,8 @@ lies in, or NIL. A released BUFFER signals BUFFER-RELEASED-ERROR."
                    (mapped (+ delta length)))
               (multiple-value-bind (base handle)
                   (%os-mmap fs pn (not read-only) (- offset delta) mapped)
-                (let ((record (%make-mapping fs pn base mapped handle)))
-                  (stack-atomic:atomic-push record *mappings*)
-                  (buffer-protocol:wrap-foreign
-                   (%os-pointer (+ base delta)) length
-                   :element-type :u8 :read-only read-only
-                   :description (format nil "mapping of ~A" (%native pn))
-                   :release (lambda ()
-                              (stack-atomic:atomic-reference-update
-                               *mappings* (lambda (list) (remove record list)))
-                              (%os-munmap base mapped handle))))))))))
+                (%wrap-mapping (%make-mapping fs pn base mapped handle)
+                               delta length read-only)))))))
 
   (defmethod fs-sync-mapped-file ((fs local-filesystem) buffer)
     (let ((record (%find-mapping buffer)))

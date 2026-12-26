@@ -1,11 +1,12 @@
 (in-package #:cl-stack-pathlib)
 
 ;;; Per-path locks for compare-and-swap writes (#51). A fixed table of
-;;; striped spin locks on atomic-protocol flags, keyed by the target's name:
-;;; the hash check and the write of one path never interleave with another
-;;; locked write of that path in this image. Different spellings of one file
-;;; (hard links, case-folding volumes) get different stripes, and other
-;;; processes are not locked out: across processes CAS stays best-effort.
+;;; striped spin locks on atomic-protocol flags, keyed by the target's real
+;;; path without case (%PATH-LOCK-NAME, #159), so every spelling of a path
+;;; takes one lock: the hash check and the write of one path never interleave
+;;; with another locked write of that path in this image. Hard links are
+;;; separate names, as a write replaces the name. Other processes are not
+;;; locked out: across processes CAS stays best-effort.
 
 (defconstant +path-lock-stripes+ 64)
 
@@ -39,8 +40,25 @@ locked write on a held stripe goes straight through.")
                    (funcall thunk)))
             (when acquired (stack-atomic:atomic-flag-clear flag)))))))
 
+(defgeneric %path-lock-name (fs pathname)
+  (:documentation "The path lock name (a string) of the file PATHNAME on FS, the
+same for every spelling of its path. Two files may share one.")
+  (:method (fs pathname)
+    (declare (ignore fs))
+    (if (pathnamep pathname) (namestring pathname) (princ-to-string pathname))))
+
 (defmacro %with-path-lock ((name) &body body)
   `(%call-with-path-lock ,name (lambda () ,@body)))
+
+(defun %call-with-path-lock-quietly (name thunk)
+  "The value of THUNK, called under the path lock of NAME. An error in it is
+signalled again once the lock is free: no handler, and no debugger, runs
+while it is held."
+  (multiple-value-bind (value failure)
+      (%with-path-lock (name)
+        (handler-case (values (funcall thunk) nil)
+          (error (e) (values nil e))))
+    (if failure (error failure) value)))
 
 (defun %cas-write (fs pathname lock-name expected-hash current-hash-fn write-fn)
   "Compare-and-swap gate for FS-WRITE-ATOMIC. Under the path lock of

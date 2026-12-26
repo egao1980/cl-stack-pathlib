@@ -154,10 +154,10 @@ Read, write, list and stat a path under a root so that no symlink and no `..` ta
 
 - `relative` is walked one segment at a time. `..` may not climb above the root. A symlink is followed only when its target stays under the root, and on Windows not at all. Otherwise `path-escape` (a `path-error`; `path-escape-root`, `path-escape-reason`).
 - A name that could mean something other than one entry of its directory is refused, never repaired: see the table below.
-- The last value is the root-relative path of what was reached, `/` separated. On Windows (SBCL) it has the names as they are on disk: `"ASSETS/App.js"` answers `"assets/app.js"`, so comparing it with an allowed path is `string=`.
+- The last value is the root-relative path of what was reached, `/` separated. On SBCL (Windows and macOS) it has the names as they are on disk: `"ASSETS/App.js"` answers `"assets/app.js"`, and on macOS another Unicode normalisation answers the entry's own (0.28.0), so comparing it with an allowed path is `string=`.
 - Only regular files are opened, read or replaced: a FIFO, socket or device signals `path-error` and is never opened for a blocking read.
 - Writes are atomic and compare-and-swap like `write-bytes :atomic t` (`content-hash-mismatch`, restarts `overwrite` / `use-current`). Missing parents are made. A final in-root link is written through.
-- `:check fn` on `write-*-beneath` / `fs-write-atomic-beneath`: `fn` gets the resolved root-relative path once the walk has fixed the target, before any directory or file is made and outside the compare-and-swap lock. Signal (or exit non-locally) to refuse: the tree is unchanged. A permission check here sees the file the write will reach: when the path leads elsewhere by the time `fn` returns, it is called again with the new path. (macOS and Linux: not when the directory itself was renamed meanwhile; the write follows it.) A refusal for `content-hash-mismatch` comes later and leaves the parent directories it made.
+- `:check fn` on `write-*-beneath` / `fs-write-atomic-beneath`: `fn` gets the resolved root-relative path once the walk has fixed the target, before any directory or file is made and outside the compare-and-swap lock. Signal (or exit non-locally) to refuse: the tree is unchanged. A permission check here sees the file the write will reach: when the path leads elsewhere by the time `fn` returns, it is called again with the new path. A refusal for `content-hash-mismatch` comes later and leaves the parent directories it made.
 
 What `relative` may hold. The names are checked before any system call:
 
@@ -174,14 +174,14 @@ What `relative` may hold. The names are checked before any system call:
 | characters 1 to 31, `* ? " < > \|` | `:character` | refused | plain | plain |
 | a symlink or junction | `:link` | refused, wherever it leads (any reparse point, so an online-only cloud file too) | followed inside the root, refused out of it | followed inside, refused outside |
 | an 8.3 short name (`LONGFI~1.HTM`) | `:alias` | refused | plain | plain |
-| another case (`INDEX.HTML`) | | reaches the entry, the result has its real name | as the volume does; the result has the name given | another name |
+| another case (`INDEX.HTML`) | | reaches the entry, the result has its real name | as the volume does; on macOS the result has its real name | another name |
 | a directory found out of the root at the end of the walk | `:outside` | refused | refused | |
 
 A `path` object made from `"assets\\app.js"` on Windows has two segments and is fine; the string is not. A drive, UNC (`\\server\share`), `\\?\` or `\\.\` path is refused for its first `\`, `/` or `:`, so no server or device is contacted.
 
 | Where | Guarantee |
 |-------|-----------|
-| SBCL, macOS and Linux (local) | Race-free: `openat` + `O_NOFOLLOW` per segment from held directory fds, links read with `readlinkat`, the last directory's path checked (`F_GETPATH`, `/proc/self/fd`), temp file + `renameat` in that directory. Not covered: a directory moved out of the root by another process while the walk holds it. |
+| SBCL, macOS and Linux (local) | Race-free: `openat` + `O_NOFOLLOW` per segment from held directory fds, links read with `readlinkat`, the last directory's path checked (`F_GETPATH`, `/proc/self/fd`), temp file + `renameat` in that directory. A write compares the names once more after `:check` and starts over when one changed. Not covered: a directory moved by another process between that comparison and the `renameat`. |
 | SBCL, Windows (local) | Race-free in the same way: each segment is opened by `NtCreateFile` in the held handle of its directory, a link as itself; the last handle's final path is compared with the root's; the object read, listed or described is the one checked, and a temp file is renamed by handle in the held directory. A write compares the names on disk again just before that rename. Not covered: a directory moved, or an 8.3 alias made, between that comparison and the rename, and a directory moved out of the root after a read has reached it. |
 | Other Lisps (local) | Every symlink on the path is refused, then the plain path call runs (still check-then-use). |
 | Memory, zip | The same rule by path, in-image. |
@@ -206,7 +206,8 @@ Advisory whole-file locks, as Python's `fcntl.flock` or Java's `FileChannel.lock
 ```
 
 - Locks: `:shared` locks coexist; `:exclusive` excludes every other lock, in this image or another process. Each `lock-file` opens its own handle, so two locks in one image exclude each other. Not reentrant.
-- `lock-file` creates a missing file (empty, 0666 minus umask) and never truncates or writes it. A directory is a `path-error`.
+- `lock-file` creates a missing file (empty, 0666 minus umask) and never truncates or writes it. A directory is a `path-error`, a missing parent `missing-parent` (restart `create-parents`).
+- A file that cannot be written (0444, another owner) is locked through a read descriptor (0.28.0): `:flock` in both modes, `:record` only `:shared`, as `fcntl` needs write access for an exclusive record lock.
 - `:timeout` NIL waits forever, 0 tries once, a positive real waits that many seconds (polls at most 50 ms apart). Expiry signals `file-lock-timeout` (a `path-error`: `file-lock-timeout-mode`, `file-lock-timeout-timeout`) with `retry`, which waits again.
 - `unlock-file` may run on any thread. A lock left open goes with its process.
 - `map-file` returns a `:foreign` `:u8` buffer. `:read` mappings are read-only (`buffer-read-only-error` on a store); `:write` mappings are shared, so stores reach the file. OFFSET need not be page aligned. The range must lie inside the file: a mapping never grows it. LENGTH 0 gives an empty buffer without a mapping.
@@ -237,7 +238,7 @@ POSIX has two kinds of advisory lock, and whether they see each other depends on
 - Both families on SBCL, CCL, ECL and ABCL; ABCL's `:flock` needs CFFI to reach libc (as `map-file` does), else `file-lock-families` answers `(:record)`.
 - A family the filesystem cannot take signals `file-lock-family-unavailable` (an `unsupported-operation`; readers `file-lock-family-unavailable-family`, `file-lock-family-unavailable-available`) before any lock is tried. Restart `use-value` (a family) locks with that one instead.
 - Record locks drop when the process closes *any* fd of the file. So the image keeps one fd per file while it holds `:record` locks on it, an in-image table keeps its own record locks apart, and the OS lock goes with the image's last record lock on the file. A `:flock` lock on that file releases its flock at once but closes its fd only then.
-- Not covered: your own `open` / `close` of a record-locked file (`read-bytes`, `map-file`, …) still drops the record lock, as POSIX says. Two names of one file (hard links, symlinks) count as two files in the table.
+- Not covered: your own `open` / `close` of a record-locked file (`read-bytes`, `map-file`, …) still drops the record lock, as POSIX says. Every name of one file (hard links, symlinks) is one file in the table. A `:flock` descriptor of a record-locked file is kept for the next `:flock` lock on it and closed with the last record lock.
 
 | OS | `:flock` against `:record` |
 |----|----------------------------|
@@ -258,6 +259,14 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 | directory, or link to one | T / NIL / T | `file-size` 0 (= `stat` `:size`), `stat` is `:directory` |
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
+
+**0.28.0:** fixes for locks, writes and archives. What changes for a caller:
+
+- `lock-file` locks a file it may only read (#144). A missing parent directory is `missing-parent` in both families, on every Lisp and on Windows (#150). Record locks go by file identity, so a link to a locked file is the locked file (#143). An error of a `:record` lock is signalled with no lock of the library held (#149). `:flock` locks under a held `:record` lock reuse one descriptor (#152).
+- Compare-and-swap writes take one lock for every spelling of a path: links and junctions on the way, another case, a short name (#159).
+- Beneath a root on macOS the resolved path has the names on disk, and on macOS and Linux a write starts over when a directory is renamed during `:check` (#161).
+- A zip listing leaves out entries whose name has no path: a `\`, a drive, an empty, `.` or `..` segment (#160). `write-zip-file` takes a string like every other function, so `"C:/x/a.zip"` works (#163).
+- ABCL maps files on macOS and Linux only, elsewhere `map-file` is `unsupported-operation` (#143); its flock descriptors are close-on-exec (#151).
 
 **0.27.0:** the operations beneath a root confine to it on Windows, and in the memory backend (#157). Before, a `\`, a drive letter or a swapped directory took a read or a write out of the root, and `INDEX.HTML`, `index.html.`, `index.html::$DATA` or `LONGFI~1.HTM` reached `index.html` or its like under a name no check would know. What changes for a caller:
 - New reader `path-escape-reason`. The report of `path-escape` says "is refused beneath the root".
@@ -335,7 +344,7 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 
 **0.14.3:** the clone suite (`cl-stack-pathlib/clone-suite`) compares names modulo NFC, through `unicode-protocol` (now a dependency of the suite, with `unicode-backend-cl-unicode`). A copy to HFS+ (or a share that stores NFD) renames `é.txt` to its NFD form; the metadata law no longer reports it as one file removed and one added. A real rename is still a failure. The equivalence law still compares area changes by exact name (#49).
 
-**0.14.2:** a compare-and-swap write (`fs-write-atomic` / `write-bytes :expected-hash`) is atomic within one image: the local and memory backends hold a per-path lock (striped, on `atomic-protocol` flags) around the hash check and the rename or table update, so of two CAS writes with the same expected hash one wins and the other signals `content-hash-mismatch`. The condition is signalled after the lock is released. Across processes, and for other spellings of one file (hard links, case-folding volumes), it stays best-effort (#51).
+**0.14.2:** a compare-and-swap write (`fs-write-atomic` / `write-bytes :expected-hash`) is atomic within one image: the local and memory backends hold a per-path lock (striped, on `atomic-protocol` flags) around the hash check and the rename or table update, so of two CAS writes with the same expected hash one wins and the other signals `content-hash-mismatch`. The condition is signalled after the lock is released. Across processes it stays best-effort (#51); other spellings of the path take the same lock since 0.28.0.
 
 **0.14.1:** local `iterdir` / `walk` list a dangling symlink (relative or absolute target) on unix SBCL: the directory is read with `readdir(3)`, names as given, since SBCL's `directory` drops a link it cannot resolve. Snapshots, area rescans and `close-area :discard` now see such links; a discard no longer fails with "Directory not empty" (#41). The clone and journal suites cover dangling links and a `..` link in a renamed directory again (#47).
 

@@ -22,13 +22,14 @@
 ;;; --- feature sets -----------------------------------------------------------
 
 (eval-when (:compile-toplevel :load-toplevel :execute)
-  (when (or (and (or (member :sbcl *features*) (member :ccl *features*)
-                     (member :ecl *features*))
-                 (member :unix *features*))
-            (member :abcl *features*)
-            (and (member :sbcl *features*) (member :win32 *features*)))
-    (pushnew :cl-stack-pathlib-file-locks *features*)
-    (pushnew :cl-stack-pathlib-mapped-files *features*)))
+  (flet ((lisp-p (&rest names) (intersection names *features*)))
+    (when (or (and (lisp-p :sbcl :ccl :ecl) (lisp-p :unix))
+              (lisp-p :abcl)
+              (and (lisp-p :sbcl) (lisp-p :win32)))
+      (pushnew :cl-stack-pathlib-file-locks *features*)
+      ;; ABCL maps through mmap(2) with constants known for these two only.
+      (when (or (not (lisp-p :abcl)) (lisp-p :darwin :linux))
+        (pushnew :cl-stack-pathlib-mapped-files *features*)))))
 
 ;;; --- POSIX flock -------------------------------------------------------------
 
@@ -53,12 +54,12 @@
 
 #+(and ccl unix)
 (progn
-  (defparameter +ccl-f-setlk+ (eval (read-from-string "#$F_SETLK")))
-  (defparameter +ccl-f-rdlck+ (eval (read-from-string "#$F_RDLCK")))
-  (defparameter +ccl-f-wrlck+ (eval (read-from-string "#$F_WRLCK")))
-  (defparameter +ccl-f-unlck+ (eval (read-from-string "#$F_UNLCK")))
-  (defparameter +ccl-eagain+ (eval (read-from-string "#$EAGAIN")))
-  (defparameter +ccl-eacces+ (eval (read-from-string "#$EACCES"))))
+  (defconstant +ccl-f-setlk+ (%ccl-os-constant "#$F_SETLK"))
+  (defconstant +ccl-f-rdlck+ (%ccl-os-constant "#$F_RDLCK"))
+  (defconstant +ccl-f-wrlck+ (%ccl-os-constant "#$F_WRLCK"))
+  (defconstant +ccl-f-unlck+ (%ccl-os-constant "#$F_UNLCK"))
+  (defconstant +ccl-eagain+ (%ccl-os-constant "#$EAGAIN"))
+  (defconstant +ccl-eacces+ (%ccl-os-constant "#$EACCES")))
 
 #+(and (or sbcl ccl ecl) unix)
 (progn
@@ -142,15 +143,17 @@ the way (EAGAIN or EACCES), else the errno (an integer)."
     #+ecl (ext:file-stream-fd stream))
 
   (defun %os-open-lock-stream (pn &optional (direction :output))
-    "PN open for DIRECTION (:OUTPUT, or :IO for a record lock, as F_RDLCK needs
-a readable fd) without truncation, created (0666 minus umask) when missing.
+    "PN open for DIRECTION without truncation: :OUTPUT, or :IO for a record lock
+(F_RDLCK needs a readable fd), created (0666 minus umask) when missing; :INPUT
+for an existing file that cannot be written.
 CCL: :SHARING :EXTERNAL, so another thread may close it."
-    #+ccl
-    (open (if (wild-pathname-p pn) (ccl:native-to-pathname (%native pn)) pn)
-          :direction direction :element-type '(unsigned-byte 8)
-          :if-exists :append :if-does-not-exist :create :sharing :external)
-    #-ccl
-    (%open-octets pn direction :if-exists :append :if-does-not-exist :create))
+    (let ((missing (if (eq direction :input) :error :create)))
+      #+ccl
+      (open (if (wild-pathname-p pn) (ccl:native-to-pathname (%native pn)) pn)
+            :direction direction :element-type '(unsigned-byte 8)
+            :if-exists :append :if-does-not-exist missing :sharing :external)
+      #-ccl
+      (%open-octets pn direction :if-exists :append :if-does-not-exist missing)))
 
   (defun %os-open-map-stream (pn write)
     "PN open for reading (and writing when WRITE), never created or truncated."
@@ -166,7 +169,11 @@ CCL: :SHARING :EXTERNAL, so another thread may close it."
 ;;; Native.getLastError, which JNA keeps per thread after each native call.
 #+abcl
 (progn
-  (defconstant +abcl-o-rdwr+ 2)
+  ;; O_CLOEXEC, so no child keeps the lock's open file. An OS not listed here
+  ;; opens without it.
+  (defconstant +abcl-o-cloexec+
+    #+darwin #x1000000 #+linux #x80000 #+freebsd #x100000
+    #-(or darwin linux freebsd) 0)
 
   (defun %os-errno ()
     "errno of the last native call of this thread."
@@ -176,10 +183,12 @@ CCL: :SHARING :EXTERNAL, so another thread may close it."
     "flock(2) of FD with OPERATION: 0, or -1 with errno set."
     (cffi:foreign-funcall "flock" :int fd :int operation :int))
 
-  (defun %os-open-fd (name)
-    "open(2) of the existing file NAME for reading and writing (two fixed
-arguments, no O_CREAT, so no variadic mode). → the fd, or -1 with errno set."
-    (cffi:foreign-funcall "open" :string name :int +abcl-o-rdwr+ :int))
+  (defun %os-open-fd (name write)
+    "open(2) of the existing file NAME for reading, and writing when WRITE (two
+fixed arguments, no O_CREAT, so no variadic mode). → the fd, or -1 with errno
+set."
+    (cffi:foreign-funcall "open" :string name
+                                 :int (logior (if write 2 0) +abcl-o-cloexec+) :int))
 
   (defun %os-close-fd (fd)
     (cffi:foreign-funcall "close" :int fd :int)))
@@ -294,8 +303,8 @@ OVERLAPPED. → T, NIL when another lock holds it, else the error code."
 
 #+(and ccl unix)
 (progn
-  (defparameter +ccl-ms-sync+ (eval (read-from-string "#$MS_SYNC")))
-  (defparameter +ccl-map-shared+ (eval (read-from-string "#$MAP_SHARED"))))
+  (defconstant +ccl-ms-sync+ (%ccl-os-constant "#$MS_SYNC"))
+  (defconstant +ccl-map-shared+ (%ccl-os-constant "#$MAP_SHARED")))
 
 #+(and ecl unix)
 (progn
@@ -315,21 +324,21 @@ OVERLAPPED. → T, NIL when another lock holds it, else the error code."
   (defun %ecl-page-size ()
     (ffi:c-inline () () :long "sysconf(_SC_PAGESIZE)" :one-liner t)))
 
-#+abcl
+#+(and abcl cl-stack-pathlib-mapped-files)
 (progn
-  (defconstant +abcl-ms-sync+ #+darwin #x10 #+linux 4 #-(or darwin linux) 0)
+  (defconstant +abcl-ms-sync+ #+darwin #x10 #-darwin 4)
   (defun %abcl-map-failed-p (pointer)
     (= (cffi:pointer-address pointer) (ldb (byte 64 0) -1))))
 
 (defun %os-map-granularity ()
   "Alignment of a mapping's file offset: the page size, or Windows's
 allocation granularity."
+  #-cl-stack-pathlib-mapped-files 4096
   #+(and sbcl unix) (sb-posix:getpagesize)
   #+(and sbcl win32) 65536
   #+(and ccl unix) (ccl:external-call "getpagesize" :signed-fullword)
   #+(and ecl unix) (%ecl-page-size)
-  #+abcl (cffi:foreign-funcall "getpagesize" :int)
-  #-cl-stack-pathlib-mapped-files 4096)
+  #+(and abcl cl-stack-pathlib-mapped-files) (cffi:foreign-funcall "getpagesize" :int))
 
 (defun %os-map-failed (fs pn what &optional errno cause)
   (error 'path-error :filesystem fs :path pn :cause cause

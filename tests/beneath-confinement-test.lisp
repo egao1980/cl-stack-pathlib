@@ -38,7 +38,7 @@ or (:signalled type)."
     (path-escape (c) (path-escape-reason c))
     (error (c) (list :signalled (type-of c)))))
 
-(defun tree-state (work)
+(defun tree-files (work)
   "Every file under WORK with its content, to see that nothing changed."
   (mapcar (lambda (name)
             (cons name (handler-case (read-text (join work name))
@@ -94,11 +94,11 @@ and spaces counts as `..`, a drive starts again, a leading slash is refused."
   "Each of OPS on REL beneath ROOT is refused for REASON and WORK stays as it was."
   (when (typep (path-filesystem root) 'local-filesystem)
     (guard-relative work root rel))
-  (let ((before (tree-state work)))
+  (let ((before (tree-files work)))
     (loop for (name . op) in ops
           do (let ((got (refusal (lambda () (funcall op root rel)))))
                (ok (eql reason got) (format nil "~A ~S: ~S" name rel got))))
-    (ok (equal before (tree-state work)) (format nil "~S: the tree is unchanged" rel))))
+    (ok (equal before (tree-files work)) (format nil "~S: the tree is unchanged" rel))))
 
 (defun make-confinement-tree (work)
   (make-tree work '(("root/index.html" "index") ("root/longfilename.html" "long")
@@ -683,3 +683,61 @@ takes no argument and handles its own errors."
           (ok (equal (list "v" name) (multiple-value-list (read-beneath-string root name))))
           (ok (equal (h "v") (file-stat-hash (stat-beneath root name))))
           (ok (equal "outside" (read-text (join work "secret.txt"))))))))
+
+;;; --- the openat walk (SBCL on macOS and Linux, #161) ------------------------
+
+(defun openat-walk-p ()
+  #+(and sbcl unix) t
+  #-(and sbcl unix) nil)
+
+(deftest beneath-posix-names-on-disk
+  (with-backend (work :local)
+    (let* ((root (join work "root"))
+           (cafe (format nil "caf~C.txt" (code-char #xE9)))
+           (seen '()))
+      (make-tree root (list '("Dir/File.txt" "one") (list (format nil "Dir/~A" cafe) "two")))
+      (flet ((write-checked (relative)
+               (nth-value 2 (write-text-beneath root relative "new"
+                                                :check (lambda (r) (push r seen))))))
+        (if (not (and (openat-walk-p) (file-p (join root "DIR" "FILE.TXT"))))
+            (skip "needs the openat walk and a volume that folds case")
+            (progn
+              (multiple-value-bind (stat resolved) (stat-beneath root "dIR/fILE.TXT")
+                (ok (equal "Dir/File.txt" resolved))
+                (ok (equal "Dir/File.txt" (rel (file-stat-path stat) root))))
+              (ok (equal "Dir" (nth-value 1 (iterdir-beneath root "DIR"))))
+              (ok (equal (format nil "Dir/~A" cafe)
+                         (nth-value 1 (read-bytes-beneath
+                                       root (format nil "DIR/cafe~C.txt" (code-char #x301)))))
+                  "another normalisation")
+              (ok (equal "Dir/File.txt" (write-checked "DIR/FILE.txt")))
+              (ok (equal "Dir/New.txt" (write-checked "DIR/New.txt")))
+              (ok (equal "Dir/Sub/x" (write-checked "DIR/Sub/x")))
+              (ok (equal '("Dir/Sub/x" "Dir/New.txt" "Dir/File.txt") seen)
+                  "the check sees the names on disk")
+              (ok (equal "new" (read-text (join root "Dir" "File.txt"))))
+              (ok (equal '(("NC/x" "nc/x" "NC/x") ("NF" "nf" "NF"))
+                         (list (checked-write root "nc/x" (lambda () (mkdir (join root "NC"))))
+                               (checked-write root "nf" (lambda ()
+                                                          (write-text (join root "NF") "x")))))
+                  "a name that appears in another case is checked again")))))))
+
+(deftest beneath-posix-directory-renamed-during-the-check
+  (with-backend (work :local)
+    (let ((root (join work "root")))
+      (make-tree root '(("dir/a.txt" "a")))
+      (if (not (openat-walk-p))
+          (skip "needs the openat walk")
+          (progn
+            (ok (equal '("dir/x.txt" "dir/x.txt")
+                       (checked-write root "dir/x.txt"
+                                      (lambda () (rename-path (join root "dir")
+                                                              (join root "moved"))))))
+            (ok (equal '("dir/x.txt" "moved/a.txt") (walk-files root))
+                "nothing is written where the directory went")
+            (testing "and replaced by a link to where it went: the check sees that"
+              (ok (equal '("moved/y.txt" "dir/y.txt" "moved/y.txt")
+                         (checked-write root "dir/y.txt"
+                                        (lambda ()
+                                          (rmtree (join root "dir"))
+                                          (create-symlink (join root "dir") "moved")))))))))))

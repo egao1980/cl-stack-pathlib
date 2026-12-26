@@ -250,7 +250,7 @@ after the last one written."
       (error 'path-error :filesystem fs :path abs :message "target is a directory"))
     ;; Check and replace under the path lock (#51).
     (multiple-value-bind (written current)
-        (%cas-write fs abs (if (pathnamep target) (namestring target) (princ-to-string target))
+        (%cas-write fs abs (%path-lock-name fs target)
                     expected-hash
                     (lambda () (and (fs-file-p fs target) (fs-content-hash fs target)))
                     (lambda (&optional inspected)
