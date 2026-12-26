@@ -6,12 +6,20 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      os-json:
+        description: SBCL runner labels as a JSON array, for one OS only; empty runs every leg
+        type: string
+        default: ""
 
 jobs:
   test:
     uses: egao1980/cl-repository/.github/workflows/test-system.yml@main
+    with:
+      os-json: ${{ inputs.os-json || '["ubuntu-latest","macos-latest","windows-latest"]' }}
 
   test-ecl:
+    if: ${{ !inputs.os-json }}
     uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
     permissions:
       contents: read
@@ -20,6 +28,7 @@ jobs:
       lisp: ecl
 
   test-ccl:
+    if: ${{ !inputs.os-json }}
     uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
     permissions:
       contents: read
@@ -29,6 +38,7 @@ jobs:
       timeout-minutes: 60
 
   test-abcl:
+    if: ${{ !inputs.os-json }}
     uses: egao1980/cl-repository/.github/workflows/test-system-impl.yml@main
     permissions:
       contents: read
