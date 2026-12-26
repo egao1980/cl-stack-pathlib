@@ -38,7 +38,7 @@ or (:signalled type)."
     (path-escape (c) (path-escape-reason c))
     (error (c) (list :signalled (type-of c)))))
 
-(defun tree-state (work)
+(defun tree-files (work)
   "Every file under WORK with its content, to see that nothing changed."
   (mapcar (lambda (name)
             (cons name (handler-case (read-text (join work name))
@@ -94,11 +94,11 @@ and spaces counts as `..`, a drive starts again, a leading slash is refused."
   "Each of OPS on REL beneath ROOT is refused for REASON and WORK stays as it was."
   (when (typep (path-filesystem root) 'local-filesystem)
     (guard-relative work root rel))
-  (let ((before (tree-state work)))
+  (let ((before (tree-files work)))
     (loop for (name . op) in ops
           do (let ((got (refusal (lambda () (funcall op root rel)))))
                (ok (eql reason got) (format nil "~A ~S: ~S" name rel got))))
-    (ok (equal before (tree-state work)) (format nil "~S: the tree is unchanged" rel))))
+    (ok (equal before (tree-files work)) (format nil "~S: the tree is unchanged" rel))))
 
 (defun make-confinement-tree (work)
   (make-tree work '(("root/index.html" "index") ("root/longfilename.html" "long")

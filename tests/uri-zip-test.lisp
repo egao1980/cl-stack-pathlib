@@ -158,7 +158,7 @@
 
 (deftest write-zip-file-designators
   ;; #163: a string goes through ENSURE-PATH, so a drive stays a drive.
-  (with-backend (work :local)
+  (with-temp-directory (work)
     (clear-zip-filesystem-cache)
     (loop for (name designator)
             in (list* (list "string" (as-posix (join work "s" "a.zip")))
