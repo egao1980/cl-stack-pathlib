@@ -36,16 +36,26 @@
          (s (string-right-trim "/" s)))
     (if (zerop (length s)) "/" s)))
 
+(defun %zip-key-opens-p (fs key)
+  "True when a path spelled as the entry KEY reaches that entry. An entry whose
+name holds `\\`, a drive, or an empty, `.` or `..` segment has no path (#160)."
+  (or (string= key "/")
+      (let ((segments (rest (uiop:split-string key :separator "/"))))
+        (and (notany (lambda (s) (member s '("" "." "..") :test #'string=)) segments)
+             (or (not (find-if (lambda (c) (find c "\\:")) key))
+                 (string= key (%zip-key fs (fs-parse fs key))))))))
+
 (defun %zip-index-from-archive (fs)
   (let ((table (zip-filesystem-entries fs)))
     (clrhash table)
     (setf (gethash "/" table) :dir)
     (dolist (ent (compression-protocol:archive-entries (zip-filesystem-zip fs)))
       (let ((key (%zip-normalize-name (compression-protocol:archive-entry-name ent))))
-        (if (compression-protocol:archive-entry-directory-p ent)
-            (setf (gethash key table) :dir)
-            (setf (gethash key table) ent))
-        (%zip-ensure-parents table key)))
+        (when (%zip-key-opens-p fs key)
+          (if (compression-protocol:archive-entry-directory-p ent)
+              (setf (gethash key table) :dir)
+              (setf (gethash key table) ent))
+          (%zip-ensure-parents table key))))
     table))
 
 (defun %zip-ensure-parents (table key)
@@ -317,11 +327,14 @@
   (compression-protocol:write-archive-bytes entries :format :zip))
 
 (defun write-zip-file (pathname entries)
-  "Write ENTRIES (see WRITE-ZIP-BYTES) to PATHNAME. Returns PATHNAME."
-  (let ((pn (uiop:ensure-pathname pathname :want-pathname t)))
+  "Write ENTRIES (see WRITE-ZIP-BYTES) to PATHNAME, a file of the local
+filesystem: a string, a pathname or a PATH. Returns the pathname."
+  (let ((pn (path-pathname (if (path-p pathname)
+                               pathname
+                               (ensure-path pathname :filesystem (local-filesystem))))))
     (ensure-directories-exist pn)
-    (with-open-file (s pn :direction :output :element-type '(unsigned-byte 8)
-                       :if-exists :supersede :if-does-not-exist :create)
+    (with-open-stream (s (%open-octets pn :output :if-exists :supersede
+                                       :if-does-not-exist :create))
       (write-sequence (write-zip-bytes entries) s))
     pn))
 

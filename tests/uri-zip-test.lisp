@@ -155,3 +155,38 @@
                (clear-zip-filesystem-cache)
                (ok (string= (read-text uri) "ok"))))
         (clear-zip-filesystem-cache)))))
+
+(deftest write-zip-file-designators
+  ;; #163: a string goes through ENSURE-PATH, so a drive stays a drive.
+  (with-backend (work :local)
+    (clear-zip-filesystem-cache)
+    (loop for (name designator)
+            in (list* (list "string" (as-posix (join work "s" "a.zip")))
+                      (list "pathname" (path-pathname (join work "p" "a.zip")))
+                      (list "path" (join work "o" "a.zip"))
+                      (and (unix-modes-p)
+                           (list (list "wild name" (as-posix (join work "a*[b].zip"))))))
+          do (write-zip-file designator '(("x.txt" "hi")))
+             (ok (equal "hi" (read-text (zip-path (as-posix (ensure-path designator)) "x.txt")))
+                 name))
+    (clear-zip-filesystem-cache)))
+
+(deftest zip-lists-only-entries-that-open
+  ;; #160: a name with `\`, a drive, or an empty or dot segment has no path.
+  (let* ((names '("root/a.txt" "root/a\\..\\b.txt" "root/./c.txt" "root/../d.txt"
+                  "root//e.txt" "root/f\\g.txt" "c:/h.txt"
+                  "root/a*b" "root/a[1]?.x" "root/.hidden" "root/..." "root/~/x"))
+         (fs (make-zip-fs (mapcar (lambda (n) (list n n)) names)))
+         (root (ensure-path "/" :filesystem fs)))
+    (labels ((files (dir)
+               (loop for p in (iterdir dir)
+                     if (directory-p p) append (files p)
+                     else collect p)))
+      (let ((files (files root)))
+        (ok (equal '("root/..." "root/.hidden" "root/a*b" "root/a.txt" "root/a[1]?.x" "root/~/x")
+                   (sort (mapcar #'read-text files) #'string<))
+            "every listed file opens, and holds what its entry holds")
+        (ok (every (lambda (p) (string= (as-posix p) (concatenate 'string "/" (read-text p))))
+                   files)
+            "under the entry's own name")))
+    (ok (equal '(("root" . :directory)) (iterdir-beneath root ".")))))
