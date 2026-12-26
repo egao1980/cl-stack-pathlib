@@ -40,7 +40,7 @@
 
 (deftest from-list-and-components
   (let ((p (from-list '("foo" "bar" "baz.txt") :absolute t)))
-    (ok (absolute-p p))
+    (ok (eq (uiop:os-unix-p) (absolute-p p)) "it has no drive")
     (ok (equal (parts p) '("foo" "bar" "baz.txt")))
     (ok (equal (components p) '("/" "foo" "bar" "baz.txt"))))
   (let ((p (from-list '("rel" "x"))))
@@ -105,11 +105,11 @@
 
 (deftest root-empty-absolute-relative
   (ok (root-p (path "/" :directory t)))
-  (ok (absolute-p "/abs/x"))
+  (ok (eq (uiop:os-unix-p) (absolute-p "/abs/x")) "it has no drive")
   (ok (relative-p "rel/x"))
   (ok (directory-pathname-p (path "/tmp/" :directory t)))
   (ng (directory-pathname-p (path "/tmp/file")))
-  (ok (absolute-p (path "/")))
+  (ok (absolute-p (path "/" :filesystem (make-memory-filesystem))))
   (ng (absolute-p (path "a/b")))
   (ok (relative-p (path "a/b"))))
 

@@ -22,15 +22,17 @@
   (defconstant +win-write+ #x110082)       ; attributes, FILE_WRITE_DATA, DELETE
   ;; FILE_OPEN_REPARSE_POINT, FILE_OPEN_FOR_BACKUP_INTENT, FILE_SYNCHRONOUS_IO_NONALERT
   (defconstant +win-options+ #x204020)
+  (defconstant +win-open-reparse-point+ #x200000)
   (defconstant +win-directory-file+ 1)
   (defconstant +win-non-directory-file+ #x40)
   (defconstant +win-open+ 1)
   (defconstant +win-create+ 2)
   (defconstant +win-open-if+ 3)
   (defconstant +win-attribute-directory+ #x10)
-  (defconstant +win-attribute-link+ #x400) ; FILE_ATTRIBUTE_REPARSE_POINT
+  (defconstant +win-attribute-reparse-point+ #x400) ; FILE_ATTRIBUTE_REPARSE_POINT
   (defconstant +win-max-name+ 255)         ; UTF-16 units in one name
   (defconstant +win-max-walks+ 5)
+  (defconstant +win-epoch+ 9435484800)     ; seconds from 1601 (FILETIME) to 1900
 
   (deftype %win-u16 () '(unsigned-byte 16))
 
@@ -91,9 +93,10 @@ surrogate, which NTFS allows in a name, stays a character."
         (error 'path-error :filesystem fs :path path
                            :message (format nil "~A failed: ~A" what (sb-int:strerror code)))))
 
-  (defun %win-open-in (dir name access &optional (disposition +win-open+) (options 0))
+  (defun %win-open-in (dir name access &key (disposition +win-open+) (options 0) through)
     "NtCreateFile of the one NAME in the directory handle DIR, sharing everything:
-the handle, or NIL and the Win32 error. A link is opened as itself."
+the handle, or NIL and the Win32 error. A link is opened as itself; THROUGH: a
+reparse point is opened as what it stands for."
     (let* ((units (%win-units name))
            (octets (* 2 (length units))))
       (when (> (length units) +win-max-name+)
@@ -125,7 +128,11 @@ the handle, or NIL and the Win32 error. A link is opened as itself."
                                   (sb-alien:unsigned 32) #x80 ; FILE_ATTRIBUTE_NORMAL
                                   (sb-alien:unsigned 32) 7    ; share read, write, delete
                                   (sb-alien:unsigned 32) disposition
-                                  (sb-alien:unsigned 32) (logior +win-options+ options)
+                                  (sb-alien:unsigned 32)
+                                  (logior (if through
+                                              (logandc2 +win-options+ +win-open-reparse-point+)
+                                              +win-options+)
+                                          options)
                                   (sb-alien:unsigned 64) 0
                                   (sb-alien:unsigned 32) 0))))
             (if code (values nil code) handle))))))
@@ -136,40 +143,73 @@ the handle, or NIL and the Win32 error. A link is opened as itself."
         (values nil (%os-last-error))
         handle))
 
-  (defun %win-open-root (native)
-    "CreateFileW of the directory NATIVE, links followed: the root is trusted."
+  (defun %win-open-path (native &key (access +win-attributes+) itself)
+    "CreateFileW of the file or directory NATIVE, links followed unless ITSELF: the
+handle, or NIL and the Win32 error."
     (let ((units (%win-units (concatenate 'string native (string (code-char 0))))))
       (sb-sys:with-pinned-objects (units)
         (%win-valid-handle
          (%win-call "CreateFileW" (sb-alien:unsigned 64)
                     sb-sys:system-area-pointer (sb-sys:vector-sap units)
-                    (sb-alien:unsigned 32) +win-attributes+
+                    (sb-alien:unsigned 32) access
                     (sb-alien:unsigned 32) 7
                     (sb-alien:unsigned 64) 0
                     (sb-alien:unsigned 32) 3         ; OPEN_EXISTING
-                    (sb-alien:unsigned 32) #x2000000 ; FILE_FLAG_BACKUP_SEMANTICS
+                    ;; FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT
+                    (sb-alien:unsigned 32) (if itself #x2200000 #x2000000)
                     (sb-alien:unsigned 64) 0)))))
 
+  (defun %win-link-tag-p (tag)
+    "True for the tag of a symbolic link, a junction or another reparse point that
+stands for another name (a name surrogate). Other tags mark files whose content
+a driver supplies: cloud files, deduplicated files."
+    (logbitp 29 tag))
+  (defun %win-link-p (attributes handle)
+    "True when the object HANDLE is, of ATTRIBUTES, is a link; a tag that cannot be
+read counts as one."
+    (and (logtest attributes +win-attribute-reparse-point+)
+         (sb-alien:with-alien ((info (array (sb-alien:unsigned 32) 2)))
+           ;; FileAttributeTagInfo: attributes, tag.
+           (or (zerop (%win-call "GetFileInformationByHandleEx" sb-alien:int
+                                 (sb-alien:unsigned 64) handle
+                                 sb-alien:int 9
+                                 sb-sys:system-area-pointer (sb-alien:alien-sap info)
+                                 (sb-alien:unsigned 32) 8))
+               (%win-link-tag-p (sb-alien:deref info 1))))))
   (defun %win-reopen (fs path handle)
     "A second handle on the object HANDLE is, to read or list it: the empty name
-in it. (ReOpenFile does not take a directory.)"
-    (multiple-value-bind (new code) (%win-open-in handle "" +win-read+)
-      (or new (%win-fail fs path "open" code))))
+in it. (ReOpenFile does not take a directory.) A reparse point that is no link
+(a cloud file, a deduplicated one) is opened as the file it stands for, which
+must be the same object."
+    (multiple-value-bind (attributes size mtime identity) (%win-info fs path handle)
+      (declare (ignore size mtime))
+      (let ((through (logtest attributes +win-attribute-reparse-point+)))
+        (multiple-value-bind (new code) (%win-open-in handle "" +win-read+ :through through)
+          (unless new (%win-fail fs path "open" code))
+          (when (and through
+                     (not (equal identity (nth-value 3 (%win-info fs path new)))))
+            (%os-close-handle new)
+            (error 'path-error :filesystem fs :path path
+                               :message "a reparse point that leads to another file"))
+          new))))
 
   (defun %win-info (fs path handle)
-    "(values attributes size mtime) of the object HANDLE is; MTIME universal time."
+    "(values attributes size mtime identity) of the object HANDLE is; MTIME universal
+time."
     (sb-alien:with-alien ((info (array (sb-alien:unsigned 32) 13)))
       (when (zerop (%win-call "GetFileInformationByHandle" sb-alien:int
                               (sb-alien:unsigned 64) handle
                               sb-sys:system-area-pointer (sb-alien:alien-sap info)))
         (%win-fail fs path "stat" (%os-last-error)))
       ;; BY_HANDLE_FILE_INFORMATION: [0] attributes, [5] [6] last write
-      ;; FILETIME (low, high), [8] [9] size (high, low).
+      ;; FILETIME (low, high), [7] volume serial, [8] [9] size (high, low),
+      ;; [11] [12] file index.
       (values (sb-alien:deref info 0)
               (logior (ash (sb-alien:deref info 8) 32) (sb-alien:deref info 9))
               (- (floor (logior (ash (sb-alien:deref info 6) 32) (sb-alien:deref info 5))
                         10000000)
-                 9435484800))))
+                 +win-epoch+)
+              (list (sb-alien:deref info 7) (sb-alien:deref info 11) (sb-alien:deref info 12)))))
 
   (defun %win-final-names (fs path handle)
     "The names on disk from the volume down to the object HANDLE is."
@@ -193,11 +233,110 @@ in it. (ReOpenFile does not take a directory.)"
   (defun %win-real-name (fs pathname)
     "The path on disk of the object PATHNAME reaches, links, junctions and short
 names resolved, without its volume; NIL when there is none."
-    (let ((handle (%win-open-root (%native pathname))))
+    (let ((handle (%win-open-path (%native pathname))))
       (when handle
         (unwind-protect
              (format nil "~{/~A~}" (%win-final-names fs pathname handle))
           (%os-close-handle handle)))))
+  (defun %win-kind (native)
+    "(values link-p directory-p) of the reparse point NATIVE names; one that does
+not open counts as a link."
+    (let ((handle (%win-open-path native :itself t)))
+      (if handle
+          (unwind-protect
+               (let ((attributes (%win-info nil native handle)))
+                 (values (%win-link-p attributes handle)
+                         (logtest attributes +win-attribute-directory+)))
+            (%os-close-handle handle))
+          (values t nil))))
+  (defun %win-set-mtime (fs pathname universal-time)
+    "Set the last write time of the file or directory PATHNAME reaches."
+    (let ((filetime (* (+ universal-time +win-epoch+) 10000000)))
+      ;; 0 and the top bit mean something else to SetFileTime.
+      (unless (< 0 filetime (ash 1 63))
+        (error 'path-error :filesystem fs :path pathname
+                           :message "a time Windows cannot store"))
+      ;; FILE_WRITE_ATTRIBUTES
+      (multiple-value-bind (handle code) (%win-open-path (%native pathname) :access #x100)
+        (unless handle (%win-fail fs pathname "set the time" code))
+        (unwind-protect
+             (sb-alien:with-alien ((time (sb-alien:unsigned 64) filetime))
+               (when (zerop (%win-call "SetFileTime" sb-alien:int
+                                       (sb-alien:unsigned 64) handle
+                                       (sb-alien:unsigned 64) 0
+                                       (sb-alien:unsigned 64) 0
+                                       sb-sys:system-area-pointer
+                                       (sb-alien:alien-sap (sb-alien:addr time))))
+                 (%win-fail fs pathname "set the time" (%os-last-error))))
+          (%os-close-handle handle))))
+    t)
+  (defun %win-create-symlink (fs link target)
+    "Make the symbolic link LINK to TARGET, stored as written with backslashes. Windows
+has links to files and links to directories: which one is read from TARGET, a
+missing one counts as a file."
+    (let* ((native (%link-namestring fs link))
+           (posix (%pathname-as-posix target))
+           (text (substitute #\\ #\/ (if (%pathname-drive-letter target) (subseq posix 1) posix)))
+           (directory (uiop:pathname-directory-pathname (%local-file-form fs link)))
+           (flags (if (fs-directory-p fs (fs-join fs directory target)) 3 2)) ; unprivileged, directory
+           (links (%win-units (concatenate 'string native (string (code-char 0)))))
+           (targets (%win-units (concatenate 'string text (string (code-char 0))))))
+      (when (zerop (logand 255 ; a BOOLEAN
+                           (sb-sys:with-pinned-objects (links targets)
+                             (%win-call "CreateSymbolicLinkW" (sb-alien:unsigned 32)
+                                        sb-sys:system-area-pointer (sb-sys:vector-sap links)
+                                        sb-sys:system-area-pointer (sb-sys:vector-sap targets)
+                                        (sb-alien:unsigned 32) flags))))
+        (let ((code (%os-last-error)))
+          (if (= code 1314)              ; ERROR_PRIVILEGE_NOT_HELD
+              (error 'path-error :filesystem fs :path link
+                                 :message "a symbolic link needs developer mode or the privilege to make one")
+              (%win-fail fs link "make a symbolic link" code))))))
+  (defun %win-read-link (fs pathname)
+    "The target of the symbolic link or junction PATHNAME, as stored."
+    (multiple-value-bind (handle code)
+        (%win-open-path (%link-namestring fs pathname) :itself t)
+      (unless handle (%win-fail fs pathname "read a link" code))
+      (unwind-protect
+           (let ((buffer (make-array 16384 :element-type '(unsigned-byte 8))))
+             (sb-sys:with-pinned-objects (buffer)
+               (sb-alien:with-alien ((count (sb-alien:unsigned 32) 0))
+                 (let ((sap (sb-sys:vector-sap buffer)))
+                   ;; FSCTL_GET_REPARSE_POINT
+                   (when (zerop (%win-call "DeviceIoControl" sb-alien:int
+                                           (sb-alien:unsigned 64) handle
+                                           (sb-alien:unsigned 32) #x900A8
+                                           (sb-alien:unsigned 64) 0
+                                           (sb-alien:unsigned 32) 0
+                                           sb-sys:system-area-pointer sap
+                                           (sb-alien:unsigned 32) (length buffer)
+                                           sb-sys:system-area-pointer
+                                           (sb-alien:alien-sap (sb-alien:addr count))
+                                           (sb-alien:unsigned 64) 0))
+                     (%win-fail fs pathname "read a link" (%os-last-error)))
+                   ;; REPARSE_DATA_BUFFER: tag, the substitute name's offset at 8 and
+                   ;; length at 10, the names after 20 octets (a junction has no flags: 16).
+                   (let* ((names (case (sb-sys:sap-ref-32 sap 0)
+                                   (#xA000000C 20)
+                                   (#xA0000003 16)
+                                   (t (error 'path-error :filesystem fs :path pathname
+                                                         :message "not a symbolic link or a junction"))))
+                          (text (%win-string sap (+ names (sb-sys:sap-ref-16 sap 8))
+                                             (floor (sb-sys:sap-ref-16 sap 10) 2)))
+                          (nt "\\??\\"))
+                     (if (uiop:string-prefix-p nt text)
+                         (subseq text (length nt))
+                         text))))))
+        (%os-close-handle handle))))
+  (defun %win-delete-directory-link (fs pathname)
+    "Remove the link to a directory PATHNAME, not what it leads to; DeleteFileW takes
+links to files only."
+    (let ((units (%win-units (concatenate 'string (%link-namestring fs pathname)
+                                          (string (code-char 0))))))
+      (when (zerop (sb-sys:with-pinned-objects (units)
+                     (%win-call "RemoveDirectoryW" sb-alien:int
+                                sb-sys:system-area-pointer (sb-sys:vector-sap units))))
+        (%win-fail fs pathname "remove a link" (%os-last-error)))))
 
   (defun %win-same-name-p (a b)
     "A and B are one name to the OS: equal by its own table of upper case."
@@ -211,7 +350,6 @@ names resolved, without its volume; NIL when there is none."
                             sb-alien:int (length b)
                             sb-alien:int 1))))))
 
-  (defun %win-link-p (attributes) (logtest attributes +win-attribute-link+))
   (defun %win-directory-p (attributes) (logtest attributes +win-attribute-directory+))
 
   (defstruct (%win-entry (:conc-name %win-entry-))
@@ -262,7 +400,7 @@ meanwhile. The handles are closed when FN returns."
     "One walk of %CALL-WIN-BENEATH. HOLD keeps a handle to close later; AGAIN: a
 mismatch of names may be a rename, so throw %WIN-RETRY instead of signalling."
     (let* ((given (%beneath-join segments))
-           (root-handle (multiple-value-bind (handle code) (%win-open-root (%native root))
+           (root-handle (multiple-value-bind (handle code) (%win-open-path (%native root))
                           (if handle
                               (funcall hold handle)
                               (%win-fail fs root "open the root" code))))
@@ -290,7 +428,7 @@ mismatch of names may be a rename, so throw %WIN-RETRY instead of signalling."
                         (handle
                          (funcall hold handle)
                          (multiple-value-bind (attributes size mtime) (%win-info fs given handle)
-                           (when (%win-link-p attributes)
+                           (when (%win-link-p attributes handle)
                              (%beneath-escape fs root segments :link
                                               "~A is a link; links are refused on Windows" seg))
                            (when (and todo (not (%win-directory-p attributes)))
@@ -372,7 +510,10 @@ mismatch of names may be a rename, so throw %WIN-RETRY instead of signalling."
                   for attributes = (sb-sys:sap-ref-32 sap (+ at 56))
                   for name = (%win-string sap (+ at 68) (floor (sb-sys:sap-ref-32 sap (+ at 60)) 2))
                   do (unless (member name '("." "..") :test #'string=)
-                       (push (cons name (cond ((%win-link-p attributes) :symlink)
+                       (push (cons name (cond ((and (logtest attributes +win-attribute-reparse-point+)
+                                                    ;; the tag is in EaSize then
+                                                    (%win-link-tag-p (sb-sys:sap-ref-32 sap (+ at 64))))
+                                               :symlink)
                                               ((%win-directory-p attributes) :directory)
                                               (t :file)))
                              entries))
@@ -435,10 +576,10 @@ that appeared in the place of one starts the walk again."
           unless (%win-entry-handle entry)
             do (multiple-value-bind (handle code)
                    (%win-open-in (%win-entry-handle parent) (%win-entry-name entry) +win-attributes+
-                                 +win-open-if+ +win-directory-file+)
+                                 :disposition +win-open-if+ :options +win-directory-file+)
                  (unless handle (%win-fail fs path "make a directory" code))
                  (funcall hold handle)
-                 (when (%win-link-p (%win-info fs path handle)) (throw '%win-retry nil))
+                 (when (%win-link-p (%win-info fs path handle) handle) (throw '%win-retry nil))
                  (setf (%win-entry-handle entry) handle))))
 
   (defun %win-check-settled (fs resolved root dir)
@@ -456,9 +597,9 @@ file with exactly that name: a file made meanwhile may answer to it as an alias.
                        (if (null handle)
                            (%win-missing-p code)
                            (unwind-protect
-                                (and (not (logtest (%win-info fs resolved handle)
-                                                   (logior +win-attribute-link+
-                                                           +win-attribute-directory+)))
+                                (and (let ((attributes (%win-info fs resolved handle)))
+                                       (not (or (%win-directory-p attributes)
+                                                (%win-link-p attributes handle))))
                                      (string= name (car (last (%win-final-names fs resolved handle)))))
                              (%os-close-handle handle))))))
         ;; gone between two calls
@@ -467,17 +608,19 @@ file with exactly that name: a file made meanwhile may answer to it as an alias.
   (defun %win-file-hash (fs path dir name)
     "Content hash of the regular file NAME in the directory handle DIR, or NIL when
 it is missing."
-    (multiple-value-bind (handle code) (%win-open-in dir name +win-read+)
+    (multiple-value-bind (handle code) (%win-open-in dir name +win-attributes+)
       (cond (handle
-             (with-open-stream (s (%win-input-stream handle))
-               (let ((attributes (%win-info fs path handle)))
-                 (when (%win-link-p attributes) (throw '%win-retry nil))
-                 (when (%win-directory-p attributes)
-                   (error 'path-error :filesystem fs :path path
-                                      :message "is a directory; write needs a file")))
-               (unless (equal name (car (last (%win-final-names fs path handle))))
-                 (throw '%win-retry nil))
-               (%beneath-hash-stream s)))
+             (unwind-protect
+                  (let ((attributes (%win-info fs path handle)))
+                    (when (%win-link-p attributes handle) (throw '%win-retry nil))
+                    (when (%win-directory-p attributes)
+                      (error 'path-error :filesystem fs :path path
+                                         :message "is a directory; write needs a file"))
+                    (unless (equal name (car (last (%win-final-names fs path handle))))
+                      (throw '%win-retry nil))
+                    (with-open-stream (s (%win-input-stream (%win-reopen fs path handle)))
+                      (%beneath-hash-stream s)))
+               (%os-close-handle handle)))
             ((%win-missing-p code) nil)
             (t (%win-fail fs path "read" code)))))
 
@@ -487,7 +630,8 @@ the last name of PATH beneath the handle ROOT, if that is still what it says."
     (let ((tmp (format nil ".~A.~(~8,'0x~).tmp" (subseq name 0 (min 100 (length name)))
                        (%temp-random #x100000000))))
       (multiple-value-bind (handle code)
-          (%win-open-in dir tmp +win-write+ +win-create+ +win-non-directory-file+)
+          (%win-open-in dir tmp +win-write+ :disposition +win-create+
+                                            :options +win-non-directory-file+)
         (unless handle (%win-fail fs path "create a temp file" code))
         (let ((s (sb-sys:make-fd-stream handle :output t :element-type '(unsigned-byte 8)
                                                :buffering :full :auto-close t))

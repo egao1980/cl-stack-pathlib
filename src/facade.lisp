@@ -210,7 +210,11 @@ Stops when PARENT is a fixed point (root), so broken backends cannot loop."
   (%pathname-empty-p (%pn designator)))
 
 (defun absolute-p (designator)
-  (uiop:absolute-pathname-p (%pn designator)))
+  "True when DESIGNATOR names one place whatever the working directory is (see
+FS-ABSOLUTE-P): `/srv` is not absolute on the local filesystem of Windows, as in
+pathlib, since it follows the current drive."
+  (let ((p (ensure-path designator)))
+    (and (fs-absolute-p (path-filesystem p) (path-pathname p)) t)))
 
 (defun relative-p (designator)
   (uiop:relative-pathname-p (%pn designator)))

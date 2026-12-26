@@ -79,8 +79,8 @@
   (ok (posix= (normpath "/../f") "/f")))
 
 (deftest boost-absolute-relative-queries
-  (ok (absolute-p "/foo"))
-  (ok (absolute-p "/"))
+  (ok (eq (uiop:os-unix-p) (absolute-p "/foo")) "it has no drive")
+  (ok (absolute-p (path "/" :filesystem (make-memory-filesystem))))
   (ng (absolute-p "foo/bar"))
   (ng (absolute-p "../foo"))
   (ok (relative-p "foo/bar"))

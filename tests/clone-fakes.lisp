@@ -200,5 +200,5 @@ src/c.lisp, an empty directory, x.log and build/out.o (ignored by :AUTO), a
   (snapshot root :ignore ignore :store (make-memory-snapshot-store)))
 
 (defun local-mtimes-p ()
-  #+(and sbcl unix) t
-  #-(and sbcl unix) nil)
+  #+sbcl t
+  #-sbcl nil)

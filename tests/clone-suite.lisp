@@ -36,9 +36,9 @@
   #-(and unix (or sbcl ecl ccl abcl)) nil)
 
 (defun %local-mtimes-p ()
-  "True when the local backend can set mtimes (FS-SET-MTIME on SBCL unix)."
-  #+(and unix sbcl) t
-  #-(and unix sbcl) nil)
+  "True when the local backend can set mtimes (FS-SET-MTIME on SBCL)."
+  #+sbcl t
+  #-sbcl nil)
 
 (defun %applicable-p (requirement backend)
   (ecase requirement
