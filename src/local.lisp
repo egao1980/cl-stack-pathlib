@@ -1102,9 +1102,11 @@ renames it into place, and be replaced while it is read (#173)."
                                         :buffering :full :auto-close t)
           (values nil (sb-int:strerror (%os-last-error)))))
     #-(and sbcl (or win32 windows))
-    (handler-case (if (eq element-type 'character)
-                      (open pn :external-format :utf-8 :if-does-not-exist nil)
-                      (%open-octets pn :input :if-does-not-exist nil))
+    (handler-case (or (if (eq element-type 'character)
+                          (open pn :external-format :utf-8 :if-does-not-exist nil)
+                          (%open-octets pn :input :if-does-not-exist nil))
+                      ;; missing, or a file ABCL may not read
+                      (error 'file-error :pathname pn))
       (file-error (e) (values nil e)))
     (or stream
         (progn
