@@ -215,9 +215,9 @@ the directory from its namestring reader, which keeps :UP."
       (return-from %make-posix-pathname
         (make-pathname :name name :type type :version nil
                        :defaults (%ccl-directory-pathname device directory))))
-    (make-pathname :host nil
+    (make-pathname :host #-miser nil #+miser :unspecific ; as Miser's reader has it
                    ;; ECL's NAMESTRING signals on a :UNSPECIFIC device.
-                   :device (or device #-ecl :unspecific)
+                   :device (or device #-(or ecl miser) :unspecific)
                    :directory directory
                    :name name :type type :version nil)))
 

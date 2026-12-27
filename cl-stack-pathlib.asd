@@ -1,9 +1,10 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.29.2"
+  :version "0.30.0"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("uiop" (:feature :sbcl "sb-posix")
+               (:feature :miser (:require "miser-ffi"))
                "compression-protocol" "compression-backend-chipz"
                (:version "encoding-protocol" "0.17.0")
                (:version "process-protocol" "0.12.0")
@@ -30,6 +31,7 @@
                (:file "registry")
                (:file "ignore")
                (:file "walk")
+               (:file "miser" :if-feature :miser)
                (:file "local")
                (:file "memory")
                (:file "facade")
