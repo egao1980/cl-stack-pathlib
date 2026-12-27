@@ -59,12 +59,27 @@ keeps `;` and `:` in a component as `\\;` and `\\:` (#167). Other Lisps: STRING.
   #-ccl
   string)
 
+(defun %refuse-nul (designator fs)
+  "Signal PATH-ERROR when a name in DESIGNATOR, a string or pathname, has a
+NUL (#176). The system calls end a name there: \"a.txt<NUL>.png\" would open
+a.txt, whatever a check of the name's end said. → DESIGNATOR."
+  (flet ((nul-p (part) (and (stringp part) (find (code-char 0) part))))
+    (when (if (stringp designator)
+              (nul-p designator)
+              (or (nul-p (pathname-name designator))
+                  (nul-p (pathname-type designator))
+                  (some #'nul-p (let ((dir (pathname-directory designator)))
+                                  (and (consp dir) dir)))))
+      (error 'path-error :filesystem fs :path designator :message "a name has a NUL"))
+    designator))
+
 (defun make-path (pathname &key (filesystem *filesystem*))
   (check-type filesystem filesystem)
   (make-instance 'path
                  :filesystem filesystem
                  :pathname (%canonical-pathname
-                            (uiop:ensure-pathname pathname :want-pathname t))))
+                            (%refuse-nul (uiop:ensure-pathname pathname :want-pathname t)
+                                         filesystem))))
 
 (defmethod print-object ((p path) stream)
   (let ((s (ignore-errors (%plain-name (uiop:unix-namestring (path-pathname p))))))
@@ -302,10 +317,10 @@ Windows drive is RFC 8089 path-absolute: `/C:/Users/foo` (not unix-namestring)."
 
 (defmethod fs-parse ((fs filesystem) designator &key directory)
   "POSIX path shape: a string is parsed as a POSIX path, a pathname is
-canonicalized, a PATH gives its pathname."
+canonicalized, a PATH gives its pathname. A name with a NUL is refused."
   (let ((pn (etypecase designator
-              (pathname (%canonical-pathname designator))
-              (string (%parse-posix designator))
+              (pathname (%canonical-pathname (%refuse-nul designator fs)))
+              (string (%parse-posix (%refuse-nul designator fs)))
               (path (path-pathname designator)))))
     (if directory (%ensure-directory-pathname pn) pn)))
 
