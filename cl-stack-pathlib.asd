@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.29.1"
+  :version "0.29.2"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -8,7 +8,7 @@
                (:version "encoding-protocol" "0.17.0")
                (:version "process-protocol" "0.12.0")
                ;; SHA-256 (built in, no backend needed) and hex
-               (:version "crypto-protocol" "0.6.0")
+               (:version "crypto-protocol/digest" "0.12.0")
                ;; per-path locks for compare-and-swap writes, the in-image lock table
                (:version "concurrency-protocol" "0.4.0")
                ;; release flags and the table of mapped files
