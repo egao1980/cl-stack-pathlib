@@ -72,7 +72,7 @@ else the condition."
                               (reader (lambda () (with-open-stream (s (open-path file))
                                           (member (read-byte s) '(97 98))))))))
            (ok (handler-case
-                   (loop for i below 300
+                   (loop for i below 1000
                          do (if (evenp i)
                                 (write-text file (second texts) :atomic t)
                                 (write-bytes-beneath root "f.txt" (utf8-encode (first texts))))

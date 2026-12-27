@@ -1549,9 +1549,11 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
                            (coerce (%native to) 'simple-string))
     (unless ok
       ;; MoveFileExW is denied while TO is open anywhere; the rename by handle that a
-      ;; write beneath a root does replaces it.
-      (when (and (eql 5 (abs err)) (uiop:pathname-equal (uiop:pathname-directory-pathname from)
-                                                        (uiop:pathname-directory-pathname to)))
+      ;; write beneath a root does replaces it. The code is 5 (access denied), or at
+      ;; times 0, the real one lost (seen with other threads reading TO, #173).
+      (when (and (member (abs err) '(0 5))
+                 (uiop:pathname-equal (uiop:pathname-directory-pathname from)
+                                      (uiop:pathname-directory-pathname to)))
         (setf err (%win-rename-over (%native from) (%file-namestring* to))))
       (when err
         (error 'path-error :filesystem fs :path to
