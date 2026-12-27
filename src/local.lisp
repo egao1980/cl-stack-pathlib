@@ -405,9 +405,14 @@ up at run time, so no undefined-function warning."
   #+(and ccl unix)
   (let ((mode (ignore-errors (%ccl-stat (%link-namestring fs pathname) nil))))
     (eq (%mode-kind mode) :symlink))
+  #+cl-stack-pathlib-miser
+  (let ((mode (handler-case (%miser-stat (%link-namestring fs pathname) nil)
+                ;; No native namestring (a wild pathname): no link there.
+                (file-error () nil))))
+    (eq (%mode-kind mode) :symlink))
   #+abcl
   (and (ignore-errors (%abcl-symlink-p (%link-namestring fs pathname))) t)
-  #-(or sbcl ecl (and ccl unix) abcl) nil)
+  #-(or sbcl ecl (and ccl unix) cl-stack-pathlib-miser abcl) nil)
 
 (defun %access-p (namestring mode)
   "May this process access NAMESTRING for MODE (R_OK 4, W_OK 2, X_OK 1,
@@ -420,6 +425,8 @@ Never opens the file: a FIFO or device answers at once."
   (%ecl-access-p namestring mode)
   #+(and ccl unix)
   (%ccl-access-p namestring mode)
+  #+cl-stack-pathlib-miser
+  (%miser-access-p namestring mode)
   #+abcl
   (handler-case
       (let ((p (%abcl-path namestring)))
@@ -428,7 +435,7 @@ Never opens the file: a FIFO or device answers at once."
              (or (not (logtest mode 1)) (java:jstatic "isExecutable" "java.nio.file.Files" p))
              t))
     (java:java-exception () nil))
-  #-(or (and sbcl unix) (and ecl unix) (and ccl unix) abcl)
+  #-(or (and sbcl unix) (and ecl unix) (and ccl unix) cl-stack-pathlib-miser abcl)
   (progn namestring mode :unknown))
 
 (defmethod fs-readable-p ((fs local-filesystem) pathname)
@@ -601,7 +608,7 @@ SBCL's iterator, UIOP."
   "Non-directory entries of the directory DIR, as DIR/name. A symlink is
 listed under its own name, never as its target, dangling ones included
 (#41): SBCL's DIRECTORY drops a link it cannot resolve, so unix SBCL (and
-CCL, ABCL) read the directory itself (%POSIX-ENTRIES). ECL's
+CCL, ABCL, Miser) read the directory itself (%POSIX-ENTRIES). ECL's
 UIOP:DIRECTORY-FILES resolves links (a link to real.txt shows up as a second
 real.txt), so ECL asks DIRECTORY not to, and rebuilds each entry on DIR
 (ECL's DIRECTORY returns DIR's truename, /private/var/... for /var/... on
@@ -614,9 +621,11 @@ macOS). A link to a directory is a subdirectory (see %LOCAL-SUBDIRECTORIES)."
   (values (%win32-entries dir))
   #+(and ccl unix)
   (values (%ccl-entries dir))
+  #+cl-stack-pathlib-miser
+  (values (%miser-entries dir))
   #+abcl
   (values (%abcl-entries dir))
-  #-(or ecl sbcl (and ccl unix) abcl)
+  #-(or ecl sbcl (and ccl unix) cl-stack-pathlib-miser abcl)
   (uiop:directory-files dir))
 
 (defun %local-subdirectories (dir)
@@ -642,9 +651,11 @@ symlinks to directories included."
   (nth-value 1 (%win32-entries dir))
   #+(and ccl unix)
   (nth-value 1 (%ccl-entries dir))
+  #+cl-stack-pathlib-miser
+  (nth-value 1 (%miser-entries dir))
   #+abcl
   (nth-value 1 (%abcl-entries dir))
-  #-(or ecl sbcl (and ccl unix) abcl)
+  #-(or ecl sbcl (and ccl unix) cl-stack-pathlib-miser abcl)
   (uiop:subdirectories dir))
 
 (defun %local-children (fs dir)
@@ -700,8 +711,9 @@ could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
     #+(and ecl unix) (%ecl-mkdir ns mode)
     #+(and ecl (not unix)) (handler-case (progn (si:mkdir ns mode) t) (error () nil))
     #+(and ccl unix) (%ccl-mkdir ns mode)
+    #+cl-stack-pathlib-miser (%miser-mkdir ns mode)
     #+abcl (%abcl-mkdir ns mode)
-    #-(or sbcl ecl (and ccl unix) abcl) (progn ns mode :unsupported)))
+    #-(or sbcl ecl (and ccl unix) cl-stack-pathlib-miser abcl) (progn ns mode :unsupported)))
 
 (defmethod fs-mkdir ((fs local-filesystem) pathname &key (parents t) (exist-ok t))
   (let ((dir (fs-parse fs pathname :directory t)))
@@ -873,9 +885,9 @@ MoveFileEx where pathlib has it; CL:RENAME-FILE elsewhere, through a temp
 name, since TO already \"exists\" (it is FROM)."
   (let ((from (%local-file-form fs from))
         (to (%local-file-form fs to)))
-    #+(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
+    #+(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) cl-stack-pathlib-miser abcl)
     (%local-rename fs from to)
-    #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
+    #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) cl-stack-pathlib-miser abcl)
     (let ((moved (rename-file from (make-pathname
                                     :name (format nil ".pathlib-case-~36R" (random (expt 36 8)))
                                     :type :unspecific :defaults from))))
@@ -1031,12 +1043,12 @@ tree FROM would replace a real directory, or NIL."
   (unless (%ecl-symlink (%pathname-as-posix (fs-parse fs target))
                         (%link-namestring fs link))
     (error 'path-error :filesystem fs :path link :message "symlink failed"))
-  #+(or (and ccl unix) (and abcl unix))
-  (unless (#+ccl %ccl-symlink #+abcl %abcl-symlink
+  #+(or (and ccl unix) (and abcl unix) cl-stack-pathlib-miser)
+  (unless (#+ccl %ccl-symlink #+abcl %abcl-symlink #+miser %miser-symlink
            (%pathname-as-posix (fs-parse fs target))
            (%link-namestring fs link))
     (error 'path-error :filesystem fs :path link :message "symlink failed"))
-  #-(or (and (or sbcl ecl ccl abcl) unix) (and sbcl win32))
+  #-(or (and (or sbcl ecl ccl abcl) unix) (and sbcl win32) cl-stack-pathlib-miser)
   (%unsupported fs 'fs-create-symlink link)
   (fs-parse fs link))
 
@@ -1047,13 +1059,13 @@ tree FROM would replace a real directory, or NIL."
   (%parse-posix (sb-posix:readlink (%link-namestring fs pathname)))
   #+(and sbcl win32)
   (%parse-posix (%win-read-link fs pathname))
-  #+(or (and ecl unix) (and ccl unix) (and abcl unix))
-  (let ((target (#+ecl %ecl-readlink #+ccl %ccl-readlink #+abcl %abcl-readlink
+  #+(or (and ecl unix) (and ccl unix) (and abcl unix) cl-stack-pathlib-miser)
+  (let ((target (#+ecl %ecl-readlink #+ccl %ccl-readlink #+abcl %abcl-readlink #+miser %miser-readlink
                  (%link-namestring fs pathname))))
     (if target
         (%parse-posix target)
         (error 'path-error :filesystem fs :path pathname :message "readlink failed")))
-  #-(or (and (or sbcl ecl ccl abcl) unix) (and sbcl win32))
+  #-(or (and (or sbcl ecl ccl abcl) unix) (and sbcl win32) cl-stack-pathlib-miser)
   (%unsupported fs 'fs-read-symlink pathname))
 
 (defun %open-octets (pn direction &key (if-exists :supersede)
@@ -1261,6 +1273,12 @@ implementation has no binding (the caller asks the portable way)."
         ;; No native namestring (a wild pathname): nothing there.
         (error () (values nil :missing)))
     (if mode (values mode size mtime) (values nil size)))
+  #+cl-stack-pathlib-miser
+  (multiple-value-bind (mode size mtime)
+      (handler-case (%miser-stat (%native pathname) follow)
+        ;; No native namestring (a wild pathname): nothing there.
+        (file-error () (values nil :missing)))
+    (values mode size mtime))
   #+(and sbcl win32)
   (multiple-value-bind (attributes size mtime)
       (handler-case (%win32-attribute-data (%native pathname))
@@ -1273,7 +1291,7 @@ implementation has no binding (the caller asks the portable way)."
           ;; FILE_ATTRIBUTE_DIRECTORY. No permission bits (FS-STAT's mode stays NIL).
           ((logtest attributes #x10) (values +s-ifdir+ 0 mtime))
           (t (values +s-ifreg+ size mtime))))
-  #-(or (and (or sbcl ecl ccl) unix) (and sbcl win32) abcl)
+  #-(or (and (or sbcl ecl ccl) unix) (and sbcl win32) abcl cl-stack-pathlib-miser)
   (progn pathname follow nil))
 
 ;;; File identity: (device inode) on POSIX, (volume-serial file-index) on
@@ -1355,13 +1373,14 @@ the JVM has no unix attribute view (Windows)."
     (cond ((consp r) r)
           ((= r (- (%ecl-eloop))) (values nil :loop))
           (t (values nil :missing))))
-  #+(and ccl unix)
-  (multiple-value-bind (mode reason mtime inode dev) (%ccl-stat namestring follow)
+  #+(or (and ccl unix) cl-stack-pathlib-miser)
+  (multiple-value-bind (mode reason mtime inode dev)
+      (#+ccl %ccl-stat #+miser %miser-stat namestring follow)
     (declare (ignore mtime))
     (if mode (list dev inode) (values nil reason)))
   #+abcl
   (%abcl-file-identity namestring follow)
-  #-(or (and sbcl (or unix win32)) (and ecl unix) (and ccl unix) abcl)
+  #-(or (and sbcl (or unix win32)) (and ecl unix) (and ccl unix) cl-stack-pathlib-miser abcl)
   (progn namestring follow (values nil nil)))
 
 (defmethod fs-file-identity ((fs local-filesystem) pathname &key (follow-symlinks t))
@@ -1401,15 +1420,17 @@ of PATHNAME fails; T when it succeeds, NIL without a stat binding."
   #+(and sbcl unix) (sb-posix:chmod (%native pathname) mode)
   #+(and ecl unix) (%ecl-chmod (%native pathname) mode)
   #+(and ccl unix) (%ccl-chmod (%native pathname) mode)
+  #+cl-stack-pathlib-miser (%miser-chmod (%native pathname) mode)
   #+(and abcl unix) (%abcl-chmod (%native pathname) mode)
-  #-(and (or sbcl ecl ccl abcl) unix) (progn pathname mode nil))
+  #-(or (and (or sbcl ecl ccl abcl) unix) cl-stack-pathlib-miser) (progn pathname mode nil))
 
 (defun %local-umask (mask)
   "Set the process umask to MASK; the old one, or NIL without a binding."
   #+(and sbcl unix) (sb-posix:umask mask)
   #+(and ecl unix) (%ecl-umask mask)
   #+(and ccl unix) (%ccl-umask mask)
-  #-(and (or sbcl ecl ccl) unix) (progn mask nil))
+  #+cl-stack-pathlib-miser (%miser-umask mask)
+  #-(or (and (or sbcl ecl ccl) unix) cl-stack-pathlib-miser) (progn mask nil))
 
 #+(and ccl (not windows))
 (defconstant +ccl-create-exclusive+
@@ -1475,6 +1496,13 @@ chmods afterwards."
         (values (open tmp :direction :output :element-type '(unsigned-byte 8)
                           :if-exists :overwrite)
                 t)))
+    #+cl-stack-pathlib-miser
+    (let ((created (%miser-create-exclusive (%native tmp) mode)))
+      (unless (eq created t) (fail (format nil "errno ~D" created)))
+      (return-from %local-create-temp
+        (values (open tmp :direction :output :element-type '(unsigned-byte 8)
+                          :if-exists :overwrite :if-does-not-exist :error)
+                t)))
     #-(or (and (or sbcl ecl abcl) unix) (and ccl (not windows)))
     (values (open tmp :direction :output :element-type '(unsigned-byte 8)
                       :if-exists :error :if-does-not-exist :create)
@@ -1514,6 +1542,11 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
       (when err
         (error 'path-error :filesystem fs :path to
                            :message (format nil "MoveFileEx failed: ~A" (sb-int:strerror err))))))
+  #+cl-stack-pathlib-miser
+  (return-from %local-rename
+    (unless (%miser-rename (%native from) (%native to))
+      (error 'path-error :filesystem fs :path to
+                         :message (format nil "rename(2) failed: errno ~D" (miser-ffi:foreign-last-error)))))
   #-(or (and (or sbcl ecl ccl) unix) (and sbcl (or win32 windows)) abcl)
   ;; CL:RENAME-FILE merges FROM into a typeless TO (".gitignore" would become
   ;; ".gitignore.tmp"); an :UNSPECIFIC type stops that.
@@ -1705,9 +1738,9 @@ included), so atomic writes go through links."
   (let ((pn (fs-parse fs pathname)))
     (unless (fs-exists-p fs pn)
       (error 'path-not-found :filesystem fs :path pn :message "path does not exist"))
-    #+(and (or sbcl ecl ccl abcl) unix)
+    #+(or (and (or sbcl ecl ccl abcl) unix) cl-stack-pathlib-miser)
     (progn (%local-chmod pn (logand mode #o7777)) t)
-    #-(and (or sbcl ecl ccl abcl) unix)
+    #-(or (and (or sbcl ecl ccl abcl) unix) cl-stack-pathlib-miser)
     nil))
 
 (defmethod fs-stat ((fs local-filesystem) pathname &key (follow-symlinks t))

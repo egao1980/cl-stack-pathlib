@@ -31,14 +31,13 @@
 ;;; --- environment ---------------------------------------------------------------
 
 (defun %unix-modes-p ()
-  "True when the local backend has permission bits (SBCL / ECL / CCL / ABCL on unix)."
-  #+(and unix (or sbcl ecl ccl abcl)) t
-  #-(and unix (or sbcl ecl ccl abcl)) nil)
+  "True when the local backend has permission bits (every supported Lisp on unix)."
+  (uiop:os-unix-p))
 
 (defun %local-mtimes-p ()
-  "True when the local backend can set mtimes (FS-SET-MTIME on SBCL)."
-  #+sbcl t
-  #-sbcl nil)
+  "True when the local backend can set mtimes (FS-SET-MTIME on SBCL and on Miser on unix)."
+  #+(or sbcl (and miser unix)) t
+  #-(or sbcl (and miser unix)) nil)
 
 (defun %applicable-p (requirement backend)
   (ecase requirement

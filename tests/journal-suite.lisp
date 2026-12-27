@@ -22,9 +22,8 @@
 ;;; --- environment ---------------------------------------------------------------
 
 (defun %unix-modes-p ()
-  "True when the local backend has permission bits (SBCL / ECL / CCL / ABCL on unix)."
-  #+(and unix (or sbcl ecl ccl abcl)) t
-  #-(and unix (or sbcl ecl ccl abcl)) nil)
+  "True when the local backend has permission bits (every supported Lisp on unix)."
+  (uiop:os-unix-p))
 
 (defun %local-symlinks-p ()
   (not (uiop:os-windows-p)))

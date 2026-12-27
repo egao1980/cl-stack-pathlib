@@ -521,9 +521,12 @@ with M: the tree hook first, else the walk. → the CLONE-REPORT."
           (error 'path-error :filesystem fs :path pn
                              :message "utimes(2) failed" :cause e)))
       t)
+    #+cl-stack-pathlib-miser
+    (or (%miser-set-mtime (%native pn) (- universal-time +unix-epoch-universal-time+))
+        (error 'path-error :filesystem fs :path pn :message "utimes(2) failed"))
     #+(and sbcl win32)
     (%win-set-mtime fs pn universal-time)
-    #-(and sbcl (or unix win32))
+    #-(or (and sbcl (or unix win32)) cl-stack-pathlib-miser)
     nil))
 
 ;;; --- facade --------------------------------------------------------------------
