@@ -303,9 +303,7 @@ whole file with FS-READ-BYTES; a backend specializes it to stream.")
   ;; Streamed in chunks of at most 1 MiB: a large file is never whole in memory.
   (let ((buf (make-array +clone-copy-chunk+ :element-type '(unsigned-byte 8)))
         (in-pn (fs-parse fs source)))
-    (with-open-file (in in-pn :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-      (unless in
-        (%local-not-found fs in-pn))
+    (with-open-stream (in (%open-input fs in-pn))
       (with-open-file (out (fs-parse fs destination) :direction :output
                                                      :element-type '(unsigned-byte 8)
                                                      :if-exists :error
