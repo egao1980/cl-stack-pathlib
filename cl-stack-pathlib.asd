@@ -1,5 +1,5 @@
 (defsystem "cl-stack-pathlib"
-  :version "0.30.0"
+  :version "0.30.1"
   :description "CLOS paths + pluggable filesystems (pathlib/NIO-style) for cl-stack"
   :author "Nikolai Matiushev"
   :license "MIT"
@@ -92,6 +92,7 @@
                (:file "open-output-test")
                (:file "atomic-write-test")
                (:file "cas-race-test")
+               (:file "mkdir-race-test")
                (:file "ignore-test")
                (:file "walk-ignore-test")
                (:file "grep-test")

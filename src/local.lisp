@@ -441,10 +441,8 @@ Never opens the file: a FIFO or device answers at once."
 (defmethod fs-readable-p ((fs local-filesystem) pathname)
   (let ((answer (%access-p (%native (fs-parse fs pathname)) 4)))
     (if (eq answer :unknown)
-        (handler-case
-            (with-open-file (s (fs-parse fs pathname) :direction :input :if-does-not-exist nil)
-              (and s t))
-          (file-error () nil))
+        (handler-case (progn (close (%open-input fs (fs-parse fs pathname))) t)
+          (path-error () nil))
         answer)))
 
 (defun %writable-by-probe (fs pn)
@@ -519,8 +517,7 @@ on every backend, as its STAT :size (#33)."
   (%local-target-or-error fs pathname)
   (when (fs-directory-p fs pathname)
     (return-from fs-file-size 0))
-  (with-open-file (s (fs-parse fs pathname) :direction :input :element-type '(unsigned-byte 8)
-                      :if-does-not-exist :error)
+  (with-open-stream (s (%open-input fs (fs-parse fs pathname)))
     (file-length s)))
 
 (defmethod fs-last-modified ((fs local-filesystem) pathname)
@@ -703,7 +700,7 @@ unix (the umask applies). T, or NIL when it fails."
 (defun %local-mkdir (fs dir mode)
   "mkdir(2) of the directory DIR with permission bits MODE (less the umask),
 the name as written (no wildcard escapes). T when it made DIR; NIL when it
-could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
+could not (DIR exists, no permission, ...)."
   (let ((ns (%link-namestring fs dir)))
     #+sbcl
     (handler-case (progn (sb-posix:mkdir ns mode) t)
@@ -713,40 +710,40 @@ could not (DIR exists, no permission, ...); :UNSUPPORTED without a binding."
     #+(and ccl unix) (%ccl-mkdir ns mode)
     #+cl-stack-pathlib-miser (%miser-mkdir ns mode)
     #+abcl (%abcl-mkdir ns mode)
-    #-(or sbcl ecl (and ccl unix) cl-stack-pathlib-miser abcl) (progn ns mode :unsupported)))
+    ;; no binding: says T for a directory that is there too
+    #-(or sbcl ecl (and ccl unix) cl-stack-pathlib-miser abcl)
+    (progn ns mode (handler-case (progn (ensure-directories-exist (%ensure-directory-pathname dir)) t)
+                     (error () nil)))))
 
 (defmethod fs-mkdir ((fs local-filesystem) pathname &key (parents t) (exist-ok t))
   (let ((dir (fs-parse fs pathname :directory t)))
-    (unless (fs-directory-p fs dir)
-      (let ((leaf (uiop:parse-native-namestring (%link-namestring fs dir))))
-        ;; A file or a dangling link is there: mkdir(2) fails with EEXIST.
-        (when (or (fs-exists-p fs leaf) (fs-symlink-p fs leaf))
-          (restart-case (error 'path-exists-error :filesystem fs :path dir
-                                                  :message "a file is in the way")
-            (continue ()
-              :report (lambda (s) (format s "Keep the existing path ~A" dir))
-              (return-from fs-mkdir dir))))))
-    (when (fs-directory-p fs dir)
-      (unless exist-ok
-        (restart-case (error 'path-exists-error :filesystem fs :path dir)
-          (continue ()
-            :report (lambda (s) (format s "Use the existing directory ~A" dir)))))
-      (return-from fs-mkdir dir))
-    ;; ENSURE-DIRECTORIES-EXIST rejects literal names like "s*b" on some Lisps.
-    (when (and parents (not (wild-pathname-p dir)))
-      (ensure-directories-exist dir)
-      (return-from fs-mkdir dir))
-    (let ((parent (fs-parent fs dir)))
-      (unless (or (equal parent dir) (fs-directory-p fs parent))
-        (if parents
-            (fs-mkdir fs parent)
-            (%restart-create-parents fs dir))))
-    (case (%local-mkdir fs dir (if parents #o777 #o755))
-      (:unsupported (ensure-directories-exist dir))
-      ((nil)
-       (unless (and exist-ok (fs-directory-p fs dir))
-         (error 'path-error :filesystem fs :path dir :message "mkdir(2) failed"))))
-    dir))
+    (flet ((existing ()
+             (unless exist-ok
+               (restart-case (error 'path-exists-error :filesystem fs :path dir)
+                 (continue ()
+                   :report (lambda (s) (format s "Use the existing directory ~A" dir)))))
+             (return-from fs-mkdir dir)))
+      (when (fs-directory-p fs dir)
+        (existing))
+      (let ((parent (fs-parent fs dir)))
+        (unless (or (equal parent dir) (fs-directory-p fs parent))
+          (if parents
+              (fs-mkdir fs parent)
+              (%restart-create-parents fs dir))))
+      ;; mkdir(2) decides who made it. Only when it fails is there something to
+      ;; look at: a directory that another thread or process made meanwhile (#174),
+      ;; or a file or a dangling link in the way
+      (unless (%local-mkdir fs dir (if parents #o777 #o755))
+        (when (fs-directory-p fs dir)
+          (existing))
+        (let ((leaf (uiop:parse-native-namestring (%link-namestring fs dir))))
+          (if (or (fs-exists-p fs leaf) (fs-symlink-p fs leaf))
+              (restart-case (error 'path-exists-error :filesystem fs :path dir
+                                                      :message "a file is in the way")
+                (continue ()
+                  :report (lambda (s) (format s "Keep the existing path ~A" dir))))
+              (error 'path-error :filesystem fs :path dir :message "mkdir(2) failed"))))
+      dir)))
 
 (defmethod fs-rmdir ((fs local-filesystem) pathname)
   (uiop:delete-empty-directory (%ensure-directory-pathname (fs-parse fs pathname))))
@@ -1091,27 +1088,49 @@ the pathname was built directly from its components."
   (open pn :direction direction :element-type '(unsigned-byte 8)
            :if-exists if-exists :if-does-not-exist if-does-not-exist))
 
+(defun %open-input (fs pn &optional (element-type '(unsigned-byte 8)))
+  "The file PN open for reading, as octets or (CHARACTER) UTF-8 text; else
+PATH-NOT-FOUND, SYMLINK-LOOP or PATH-ERROR. On Windows the handle shares
+deletion, which OPEN's does not: a file can be read while an atomic write
+renames it into place, and be replaced while it is read (#173)."
+  (multiple-value-bind (stream cause)
+      #+(and sbcl (or win32 windows))
+    (let ((handle (%os-create-file (%native pn) #x80000000 3))) ; GENERIC_READ, OPEN_EXISTING
+      (if handle
+          (sb-sys:make-fd-stream handle :input t :file (%native pn)
+                                        :element-type element-type :external-format :utf-8
+                                        :buffering :full :auto-close t)
+          (values nil (sb-int:strerror (%os-last-error)))))
+    #-(and sbcl (or win32 windows))
+    (handler-case (or (if (eq element-type 'character)
+                          (open pn :external-format :utf-8 :if-does-not-exist nil)
+                          (%open-octets pn :input :if-does-not-exist nil))
+                      ;; missing, or a file ABCL may not read
+                      (error 'file-error :pathname pn))
+      (file-error (e) (values nil e)))
+    (or stream
+        (progn
+          (%local-target-or-error fs pn)
+          (unless (fs-exists-p fs pn)
+            (%local-not-found fs pn))
+          (error 'path-error :filesystem fs :path pn
+                             :cause (and (typep cause 'condition) cause)
+                             :message (format nil "cannot read~@[: ~A~]"
+                                              (and (stringp cause) cause)))))))
+
 (defmethod fs-read-bytes ((fs local-filesystem) pathname)
   (let ((pn (fs-parse fs pathname)))
-    (handler-case
-        (with-open-stream (s (%open-octets pn :input))
-          (progn
-            ;; ABCL answers an unreadable file with a NIL stream, not a FILE-ERROR.
-            (unless s (error 'file-error :pathname pn))
-            (let* ((len (file-length s))
-                   (buf (make-array len :element-type '(unsigned-byte 8))))
-              (read-sequence buf s)
-              buf)))
-      (file-error (e)
-        (return-from fs-read-bytes
-          (if (fs-exists-p fs pn)
-              ;; There but not readable (permissions, a directory): not "missing" (#89).
-              (error 'path-error :filesystem fs :path pn :cause e :message "cannot read")
-              (%restart-path-not-found fs pn
-                                       :message "file does not exist"
-                                       :allow-create-file t
-                                       :allow-create-directory nil
-                                       :allow-ignore nil)))))))
+    (with-open-stream (s (handler-case (%open-input fs pn)
+                           (path-not-found ()
+                             (return-from fs-read-bytes
+                               (%restart-path-not-found fs pn
+                                                        :message "file does not exist"
+                                                        :allow-create-file t
+                                                        :allow-create-directory nil
+                                                        :allow-ignore nil)))))
+      (let ((buf (make-array (file-length s) :element-type '(unsigned-byte 8))))
+        (read-sequence buf s)
+        buf))))
 
 (defmethod fs-write-bytes ((fs local-filesystem) pathname bytes
                            &key (append nil)
@@ -1178,15 +1197,10 @@ umask applied. NIL when anything, a link included, is already there."
          (unless mode-applied (%local-chmod pathname #o600))
          t))
       (:directory
-       (let ((made (%local-mkdir fs pathname #o700)))
-         (cond ((eq made t) t)
-               ((eq made :unsupported)
-                (ensure-directories-exist (%ensure-directory-pathname pathname))
-                (%local-chmod (%ensure-directory-pathname pathname) #o700)
-                t)
-               ((%local-present-p fs pathname) (taken))
-               (t (error 'path-error :filesystem fs :path pathname
-                                     :message "mkdir(2) failed"))))))))
+       (cond ((%local-mkdir fs pathname #o700) t)
+             ((%local-present-p fs pathname) (taken))
+             (t (error 'path-error :filesystem fs :path pathname
+                                   :message "mkdir(2) failed")))))))
 
 (defmethod fs-same-p ((fs local-filesystem) a b)
   "Same file: equal (device inode), so two hard links or a link and its
@@ -1535,9 +1549,11 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
                            (coerce (%native to) 'simple-string))
     (unless ok
       ;; MoveFileExW is denied while TO is open anywhere; the rename by handle that a
-      ;; write beneath a root does replaces it.
-      (when (and (eql 5 (abs err)) (uiop:pathname-equal (uiop:pathname-directory-pathname from)
-                                                        (uiop:pathname-directory-pathname to)))
+      ;; write beneath a root does replaces it. The code is 5 (access denied), or at
+      ;; times 0, the real one lost (seen with other threads reading TO, #173).
+      (when (and (member (abs err) '(0 5))
+                 (uiop:pathname-equal (uiop:pathname-directory-pathname from)
+                                      (uiop:pathname-directory-pathname to)))
         (setf err (%win-rename-over (%native from) (%file-namestring* to))))
       (when err
         (error 'path-error :filesystem fs :path to
@@ -1556,8 +1572,7 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
 (defmethod fs-read-range ((fs local-filesystem) pathname start end)
   (%check-range start end)
   (let ((pn (fs-parse fs pathname)))
-    (with-open-file (s pn :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-      (unless s (%local-not-found fs pn))
+    (with-open-stream (s (%open-input fs pn))
       (let* ((n (file-length s))
              (b (min start n))
              (e (max b (min (or end n) n)))
@@ -1572,8 +1587,7 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
   (check-type start (integer 1))
   (check-type end (or null (integer 0)))
   (let ((pn (fs-parse fs pathname)))
-    (with-open-file (s pn :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-      (unless s (%local-not-found fs pn))
+    (with-open-stream (s (%open-input fs pn))
       (let ((buf (make-array 256 :element-type '(unsigned-byte 8) :adjustable t :fill-pointer 0))
             (out '())
             (no 0))
@@ -1600,8 +1614,7 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
   (let ((pn (fs-parse fs pathname)))
     (when (fs-directory-p fs pn)
       (error 'path-error :filesystem fs :path pn :message "is a directory"))
-    (with-open-file (s pn :element-type '(unsigned-byte 8) :if-does-not-exist nil)
-      (unless s (%local-not-found fs pn))
+    (with-open-stream (s (%open-input fs pn))
       (let ((state (%sha256-init))
             (buf (make-array 65536 :element-type '(unsigned-byte 8))))
         (loop for n = (read-sequence buf s)
@@ -1619,12 +1632,7 @@ Never CL:RENAME-FILE there, which merges pathname defaults into TO."
       (error 'path-error :filesystem fs :path pn :message "is a directory"))
     (ecase direction
       (:input
-       (or (if (eq kind :characters)
-               (open pn :direction :input :element-type 'character
-                        :external-format :utf-8 :if-does-not-exist nil)
-               (open pn :direction :input :element-type '(unsigned-byte 8)
-                        :if-does-not-exist nil))
-           (%local-not-found fs pn)))
+       (%open-input fs pn (if (eq kind :characters) 'character '(unsigned-byte 8))))
       (:output
        ;; SBCL on Windows refuses :if-exists :supersede with
        ;; :if-does-not-exist :error on an existing file; decide from the

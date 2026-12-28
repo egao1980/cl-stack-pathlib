@@ -260,6 +260,12 @@ Memory: both families share one table, so they exclude each other. `fs-lock-file
 | dangling link | NIL | `path-not-found` |
 | link cycle | NIL | `symlink-loop` (a `path-error`, ELOOP) |
 
+**0.30.1:** threads and processes that work on one path at the same time. What changes for a caller:
+
+- `mkdir` with `:exist-ok t` (the default) answers the directory whoever made it first; before, a directory that another thread had just made could be reported as "a file is in the way" (#174). With `:exist-ok nil` exactly one of several callers makes the directory.
+- Windows: a file can be read while an atomic write puts it in place, and an atomic write goes through while the file is read (#173).
+- Reading a file that is there and cannot be opened signals `path-error` from every reader (`read-range`, `read-lines`, `content-hash`, `open-path`, ...), a link cycle `symlink-loop`; before, some let the Lisp's own `file-error` through.
+
 **0.29.1:** the per-path lock of compare-and-swap writes and the lock around the in-image lock table come from `concurrency-protocol` (new dependency); the private spin lock is gone (#170). A waiting thread blocks, it no longer polls.
 
 **0.29.0:** paths, times and links on Windows. What changes for a caller:
